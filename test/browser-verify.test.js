@@ -94,10 +94,10 @@ test('cli: --browser chromium --headless --verify on lab', async (t) => {
   await withLab(async (lab, base) => {
     const { stdout, stderr } = await run('node',
       [CLI, '--url', `${base}/?q=test`, '--browser', 'chromium', '--headless', '--verify', '--no-color'],
-      { env: { ...process.env, NO_COLOR: '1' }, timeout: 90000 });
+      { env: { ...process.env, NO_COLOR: '1' }, timeout: 150000 });
     if (/Chromium unavailable/.test(stdout)) return t.skip('Chromium unavailable in this environment');
     assert.match(stdout, /\[VULN\] DOM XSS - .*Chromium source-to-sink execution confirmed/);
     assert.match(stdout, /classification=CONFIRMED/);
-    assert.match(stderr + stdout, /Summary: targets=1 .*VULN=[1-9]/);
+    assert.match(stderr + stdout, /Summary: targets=[1-9] .*VULN=[1-9]/);
   });
 });

@@ -24,7 +24,9 @@ import { toJson, toHtml } from './src/report.js';
 import { createPalette, severityColor } from './src/colors.js';
 import { ToolkitError, requireValue } from './src/errors.js';
 import { INJECTION_MODULES, getInjectionModule, analyzeInjections, validateAllLabs, fingerprintEngines, inertEngineProbes } from './src/injection/index.js';
-import { scanUrls, formatFindingLine } from './src/scanner.js';
+import { scanUrls, formatFindingLine, isLocalTarget } from './src/scanner.js';
+import { diffReports, formatDiff } from './src/diff.js';
+import { toSarif } from './src/sarif.js';
 
 function parseArgs(argv) {
   const opts = { _: [] };
@@ -32,7 +34,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const key = a.slice(2);
-      if (['json', 'polyglot', 'no-color', 'help', 'injections', 'probes', 'authorized', 'passive', 'submit-forms', 'verify', 'headless', 'headed', 'no-verify', 'no-report'].includes(key)) opts[key] = true;
+      if (['json', 'polyglot', 'no-color', 'help', 'injections', 'probes', 'authorized', 'passive', 'submit-forms', 'verify', 'headless', 'headed', 'no-verify', 'no-report', 'no-crawl', 'no-subdomains'].includes(key)) opts[key] = true;
       else opts[key] = argv[++i];
     } else opts._.push(a);
   }
@@ -136,10 +138,31 @@ async function runAutoscan(opts, c) {
     `${opts.authorized ? ' AUTHORIZED (inert checks on)' : ''}${opts.passive ? ' PASSIVE forced' : ''}`));
 
   if (opts.browser && opts.browser !== 'chromium') throw new ToolkitError(`Unsupported --browser ${opts.browser} (only chromium)`, 'E_USAGE');
+  // Auth session: values come from env/file/header flag, never printed.
+  const authHeaders = {};
+  if (opts['cookie-env']) {
+    const value = process.env[opts['cookie-env']];
+    if (!value) throw new ToolkitError(`Env var ${opts['cookie-env']} is empty`, 'E_USAGE');
+    authHeaders.cookie = value;
+  }
+  if (opts['cookie-file']) authHeaders.cookie = (await readFile(opts['cookie-file'], 'utf8')).trim();
+  if (opts.header) {
+    const idx = opts.header.indexOf(':');
+    if (idx < 1) throw new ToolkitError('--header expects "Name: value"', 'E_USAGE');
+    authHeaders[opts.header.slice(0, idx).trim().toLowerCase()] = opts.header.slice(idx + 1).trim();
+  }
+  if (Object.keys(authHeaders).length) console.error(c.gray(`auth session: ${Object.keys(authHeaders).join(', ')} (values redacted)`));
   const result = await scanUrls(urls, {
     timeout, concurrency,
     authorized: Boolean(opts.authorized), passive: Boolean(opts.passive),
-    submitForms: Boolean(opts['submit-forms']),
+    // One command: local lab submits stored forms automatically;
+    // authorized public targets still need explicit --submit-forms.
+    submitForms: Boolean(opts['submit-forms']) || urls.every((u) => isLocalTarget(u)),
+    headers: authHeaders,
+    crawl: !opts['no-crawl'],
+    crawlDepth: Number(opts['crawl-depth'] ?? 2),
+    maxPages: Number(opts['max-pages'] ?? 10),
+    subdomains: !opts['no-subdomains'],
     // One command runs everything: detection + Chromium verification +
     // evidence + reports are automatic. Opt out with --no-verify/--no-report.
     verify: !opts['no-verify'],
@@ -180,7 +203,8 @@ async function runAutoscan(opts, c) {
     };
     await writeFile('reports/report.json', toJson(result), 'utf8');
     await writeFile('reports/report.html', toHtml(reportShape), 'utf8');
-    console.error(c.green('Reports: reports/report.json + reports/report.html (evidence: reports/evidence/)'));
+    await writeFile('reports/report.sarif', JSON.stringify(toSarif(result), null, 2), 'utf8');
+    console.error(c.green('Reports: reports/report.json + reports/report.html + reports/report.sarif (evidence: reports/evidence/)'));
   }
   if (opts.out || format !== 'text') {
     const reportShape = {
@@ -197,6 +221,14 @@ async function runAutoscan(opts, c) {
     } else console.log(rendered);
   }
   console.error(c.bold(summaryLine));
+  if (opts.diff) {
+    const previous = JSON.parse(await readFile(opts.diff, 'utf8'));
+    console.error(formatDiff(diffReports(previous, result)));
+  }
+  if (opts['fail-on'] === 'confirmed' && result.findings.some((f) => f.classification === 'CONFIRMED')) {
+    console.error(c.red('CI gate: CONFIRMED finding present (--fail-on confirmed)'));
+    process.exitCode = 3;
+  }
   if (s.errors.length && s.total === 0) process.exitCode = 1;
 }
 

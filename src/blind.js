@@ -52,6 +52,6 @@ export function createLocalCollector({ onHit } = {}) {
     listen: (port = 8787) => new Promise((resolve) => {
       server.listen(port, '127.0.0.1', () => resolve(server.address()));
     }),
-    close: () => new Promise((resolve) => server.close(resolve)),
+    close: () => new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); }),
   };
 }

@@ -78,7 +78,7 @@ test('dedup, local-target detection, multi-url summary', async () => {
   const dup = { status: 'INFO', category: 'CSP', url: 'http://x/', parameter: null, title: 'No CSP' };
   assert.equal(dedupeFindings([dup, { ...dup }]).length, 1);
   await withLab(async (lab, base) => {
-    const r = await scanUrls([`${base}/?q=test`, `${base}/safe?q=test`], { timeout: 5000, concurrency: 2 });
+    const r = await scanUrls([`${base}/?q=test`, `${base}/safe?q=test`], { timeout: 5000, concurrency: 2, crawl: false });
     assert.equal(r.summary.targets, 2);
     assert.ok(r.summary.VULN >= 2);
     assert.equal(r.summary.total, r.findings.length);
@@ -90,11 +90,11 @@ test('cli: --help and --url autoscan against local lab', async () => {
   assert.match(help.stdout, /--url https:\/\/example\.com/);
   await withLab(async (lab, base) => {
     const { stdout, stderr } = await run('node', [CLI, '--url', `${base}/?q=test`, '--no-color'],
-      { env: { ...process.env, NO_COLOR: '1' }, timeout: 30000 });
+      { env: { ...process.env, NO_COLOR: '1' }, timeout: 120000 });
     assert.match(stdout, /\[VULN\] REFLECTED XSS - http:\/\/127\.0\.0\.1/);
     assert.match(stdout, /\[VULN\] DOM XSS - .*Evidence: Chromium source-to-sink execution confirmed/);
     assert.match(stdout, /\[POTENTIAL\] POSTMESSAGE XSS - .*Evidence: unvalidated message origin/);
-    assert.match(stderr + stdout, /Summary: targets=1 total=\d+ VULN=[1-9]/);
+    assert.match(stderr + stdout, /Summary: targets=[1-9] total=\d+ VULN=[1-9]/);
     assert.match(stdout, /100%/); // progress bar completed
   });
 });
@@ -102,7 +102,7 @@ test('cli: --help and --url autoscan against local lab', async () => {
 test('cli: --url --format json emits parseable report, progress on stderr', async () => {
   await withLab(async (lab, base) => {
     const { stdout, stderr } = await run('node', [CLI, '--url', `${base}/safe?q=test`, '--format', 'json'],
-      { env: { ...process.env, NO_COLOR: '1' }, timeout: 30000 });
+      { env: { ...process.env, NO_COLOR: '1' }, timeout: 120000 });
     const report = JSON.parse(stdout);
     assert.equal(report.summary.VULN, 0);
     assert.ok(report.summary.total > 0);

@@ -9,9 +9,11 @@
  * Run: node examples/vulnerable-lab.js [port]
  */
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 
 export function createVulnerableLab() {
   const requests = [];
+  const sockets = new Set();
   let storedComment = '';
   const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -64,6 +66,57 @@ export function createVulnerableLab() {
       res.writeHead(200, { 'content-type': 'text/html' }).end(`<html><body>${body}</body></html>`);
       return;
     }
+    if (url.pathname === '/script') {
+      const q = url.searchParams.get('q') ?? '';
+      res.writeHead(200, { 'content-type': 'text/html' })
+        .end(`<html><body><script>var name = "${q}"; document.title = name;</script>script lab</body></html>`);
+      return;
+    }
+    if (url.pathname === '/attr') {
+      const q = url.searchParams.get('q') ?? '';
+      res.writeHead(200, { 'content-type': 'text/html' })
+        .end(`<html><body><a id="go" href="${q}">go</a></body></html>`);
+      return;
+    }
+    if (url.pathname === '/api/search' || url.pathname === '/graphql') {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        let parsed = {}; try { parsed = JSON.parse(body || '{}'); } catch {}
+        const value = parsed.variables?.q ?? parsed.q ?? '';
+        res.writeHead(200, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ results: [value] }));
+      });
+      return;
+    }
+    if (url.pathname === '/private') {
+      const authed = /session=lab-session/.test(req.headers.cookie ?? '');
+      res.writeHead(authed ? 200 : 401, { 'content-type': 'text/html' })
+        .end(authed ? '<html><body>private dashboard</body></html>' : '<html><body>login required</body></html>');
+      return;
+    }
+    if (url.pathname === '/app.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript' }).end(
+        'fetch("/api/search",{method:"POST"}); const k="sk-lab-1234567890abcdef";' +
+        'const ws=new WebSocket("ws://"+location.host+"/ws");' +
+        '//# sourceMappingURL=/app.js.map');
+      return;
+    }
+    if (url.pathname === '/openapi.json') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        openapi: '3.0.0', info: { title: 'lab', version: '1' },
+        paths: { '/api/search': { post: {} }, '/private': { get: {} } },
+      }));
+      return;
+    }
+    if (url.pathname === '/cors') {
+      const origin = req.headers.origin ?? '';
+      res.writeHead(200, {
+        'content-type': 'text/html',
+        ...(origin ? { 'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true' } : {}),
+      }).end('<html><body>cors lab</body></html>');
+      return;
+    }
     if (url.pathname === '/safe') {
       const q = url.searchParams.get('q') ?? '';
       res.writeHead(200, {
@@ -88,22 +141,45 @@ export function createVulnerableLab() {
         <input type="hidden" name="returnTo" value="/">
         <button type="submit">Post</button>
       </form>
+      <nav><a href="/script?q=test">script</a> <a href="/attr?q=test">attr</a>
+      <a href="/cors">cors</a> <a href="/private">private</a></nav>
+      <script src="/app.js"></script>
       <div id="stored">${storedComment}</div>
       <div id="out"></div>
       <script>
         document.getElementById('out').innerHTML = decodeURIComponent(location.hash.slice(1));
+        try { var labWs = new WebSocket('ws://' + location.host + '/ws');
+          labWs.onmessage = function (e) { document.getElementById('out').innerHTML = e.data; }; } catch (e) {}
         window.addEventListener('message', function (e) {
           document.getElementById('out').innerHTML = e.data;
         });
       </script>
     </body></html>`);
   });
+  server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
+  server.on('upgrade', (req, socket) => { sockets.add(socket); socket.on('close', () => sockets.delete(socket));
+    const key = req.headers['sec-websocket-key'];
+    if (!key) { socket.destroy(); return; }
+    const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+      + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    socket.on('data', (buf) => {
+      if (buf.length < 2) return;
+      const len = buf[1] & 0x7f; const masked = buf[1] & 0x80;
+      let offset = 2; const mask = masked ? buf.subarray(2, 6) : null;
+      if (masked) offset = 6;
+      const payload = Buffer.from(buf.subarray(offset, offset + len));
+      if (mask) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
+      const frame = Buffer.concat([Buffer.from([0x81, payload.length]), payload]);
+      socket.write(frame);
+    });
+  });
   return {
     requests,
     listen: (port = 0) => new Promise((resolve) => {
       server.listen(port, '127.0.0.1', () => resolve(server.address()));
     }),
-    close: () => new Promise((resolve) => server.close(resolve)),
+    close: () => new Promise((resolve) => { for (const s of sockets) s.destroy(); server.closeAllConnections?.(); server.close(resolve); }),
   };
 }
 

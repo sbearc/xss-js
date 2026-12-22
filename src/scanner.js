@@ -36,6 +36,11 @@ import { generateMarker, inertPolyglot } from './marker.js';
 import { analyzeInjections } from './injection/index.js';
 import { ToolkitError } from './errors.js';
 import { verifyWithBrowser } from './browser-verify.js';
+import { createLocalCollector } from './blind.js';
+import { mineJs } from './js-mining.js';
+import { analyzeJwt, findJwts } from './jwt.js';
+import { techFingerprint, parseRobots, parseSitemap, apiPathsFromUrls, subdomainsFromCt, waybackUrls } from './recon.js';
+import { wsEchoCheck } from './ws-check.js';
 import {
   assessCsp, analyzeOriginValidation, sinkReachability, encodingDifferential,
   classifySstiEvidence, classifySqliEvidence, severityFor, taxonomyFor,
@@ -189,6 +194,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     timeout = 10000, concurrency = 3, authorized = false, passive = false,
     submitForms = false, maxParams = 12,
     verify = false, browser = null, headless = true, evidenceDir = null, chromiumPath = null,
+    headers = {}, blindCollector = null,
   } = opts;
   let url;
   try { url = new URL(rawUrl); } catch { throw new ToolkitError(`Invalid URL: ${rawUrl}`, 'E_BAD_URL'); }
@@ -204,7 +210,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   progress('fetch', 5, mode === 'passive'
     ? 'passive mode (public target, no authorization): single GET, offline analysis only'
     : `lab/authorized mode (${local ? 'local target' : '--authorized'}): inert marker checks enabled`);
-  const page = await fetchWithTimeout(rawUrl, { timeout });
+  const page = await fetchWithTimeout(rawUrl, { timeout, headers });
   if (!page.ok) {
     return {
       url: rawUrl, mode, local, error: page.error, findings: [], inventory: null,
@@ -353,7 +359,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
       const probe = inertPolyglot(marker);
       const testUrl = new URL(param.action && param.action !== '(self)' ? param.action : rawUrl, rawUrl);
       testUrl.searchParams.set(param.name, probe);
-      const first = await fetchWithTimeout(testUrl.href, { timeout });
+      const first = await fetchWithTimeout(testUrl.href, { timeout, headers });
       if (!first.ok || !first.text.includes(marker)) {
         add({
           status: 'INFO', category: 'REFLECTED XSS', severity: 'info', parameter: `query:${param.name}`,
@@ -369,7 +375,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
       const rawAngles = rawProbeAtMarker(first.text, marker);
       const dangerous = contexts.filter((c) => DANGEROUS_CONTEXTS.has(c.context));
       if (dangerous.length && rawAngles) {
-        const second = await fetchWithTimeout(testUrl.href, { timeout });
+        const second = await fetchWithTimeout(testUrl.href, { timeout, headers });
         const reproduced = second.ok && rawProbeAtMarker(second.text, marker);
         const verified = reproduced && !strictCsp;
         add({
@@ -418,13 +424,17 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
         if (form.method !== 'post' || formIdx > 2) continue;
         const marker = generateMarker('HEMKEL_STORED');
         const body = new URLSearchParams();
-        for (const field of htmlInv.fields.filter((f) => f.formIndex === formIdx)) body.set(field.name, field.type === 'hidden' ? (field.value ?? '') : inertPolyglot(marker));
+        for (const field of htmlInv.fields.filter((f) => f.formIndex === formIdx)) {
+          body.set(field.name, field.type === 'hidden' ? (field.value ?? '')
+            : inertPolyglot(marker) + (blindCollector
+              ? ` <img src="${blindCollector.origin}/hit?marker=${marker}&origin=stored-form" alt="">` : ''));
+        }
         const action = new URL(form.action === '(self)' ? rawUrl : form.action, rawUrl).href;
         const posted = await fetchWithTimeout(action, {
           timeout, method: 'POST', body: body.toString(),
-          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          headers: { ...headers, 'content-type': 'application/x-www-form-urlencoded' },
         });
-        const revisit = await fetchWithTimeout(rawUrl, { timeout });
+        const revisit = await fetchWithTimeout(rawUrl, { timeout, headers });
         const rendered = [posted, revisit].find((r) => r.ok && r.text.includes(marker));
         if (rendered) {
           const contexts = detectContexts(rendered.text, marker);
@@ -453,7 +463,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     // SSTI: unique arithmetic fixture; evaluation proves compilation, not RCE.
     const a = 17 + Math.floor(Math.random() * 40); const b = 13 + Math.floor(Math.random() * 40);
     const expected = a * b;
-    const sstiRes = await fetchWithTimeout(probeUrl(`{{${a}*${b}}}`), { timeout });
+    const sstiRes = await fetchWithTimeout(probeUrl(`{{${a}*${b}}}`), { timeout, headers });
     if (sstiRes.ok) {
       const evaluated = new RegExp(`\\b${expected}\\b`).test(sstiRes.text) && !sstiRes.text.includes(`${a}*${b}`);
       const cls = classifySstiEvidence({
@@ -476,10 +486,10 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
       }
     }
     // SQLi: boolean differential + error fingerprint; no extraction, lab only.
-    const baseRes = await fetchWithTimeout(probeUrl('1'), { timeout });
-    const trueRes = await fetchWithTimeout(probeUrl('1 AND 1=1'), { timeout });
-    const falseRes = await fetchWithTimeout(probeUrl('1 AND 1=2'), { timeout });
-    const quoteRes = await fetchWithTimeout(probeUrl("1'"), { timeout });
+    const baseRes = await fetchWithTimeout(probeUrl('1'), { timeout, headers });
+    const trueRes = await fetchWithTimeout(probeUrl('1 AND 1=1'), { timeout, headers });
+    const falseRes = await fetchWithTimeout(probeUrl('1 AND 1=2'), { timeout, headers });
+    const quoteRes = await fetchWithTimeout(probeUrl("1'"), { timeout, headers });
     if (baseRes.ok && trueRes.ok && falseRes.ok) {
       const differential = trueRes.text === baseRes.text && falseRes.text !== baseRes.text;
       const errorFp = quoteRes.ok && /SQL syntax|PostgreSQL.*ERROR|ORA-\d{5}|SQLite3::/i.test(quoteRes.text);
@@ -500,6 +510,169 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
           remediation: 'Parameterized queries/prepared statements; bound ORM values; generic DB errors.',
         });
       }
+    }
+  }
+
+
+  // --- Feature stages: tech, JS mining, JWT, CORS/cache, OpenAPI, WS
+  const minedEndpoints = new Set();
+  const tech = techFingerprint(page.headers, html);
+  if (tech.length) add({
+    status: 'INFO', category: 'TECH FINGERPRINT', severity: 'info', cwe: 'CWE-200',
+    title: 'Technology fingerprint', evidence: tech.join('; '),
+    reproducibleSteps: ['Inspect response headers and HTML markers.'],
+    remediation: 'No action; fingerprint guides targeted checks.',
+  });
+  const scriptSrcs = [...html.matchAll(/<script[^>]+src=["']([^"']+)["']/g)].map((m) => m[1]);
+  const inlineJs = [...html.matchAll(/<script(?![^>]+src)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join('\n');
+  const mined = [mineJs(inlineJs, rawUrl)];
+  if (mode === 'lab') {
+    for (const src of scriptSrcs.slice(0, 8)) {
+      try {
+        const jsUrl = new URL(src, rawUrl);
+        if (jsUrl.origin !== url.origin) continue;
+        const jsRes = await fetchWithTimeout(jsUrl.href, { timeout, headers });
+        if (jsRes.ok) mined.push(mineJs(jsRes.text, jsUrl.href));
+      } catch {}
+    }
+    // API resources: robots, sitemap, well-known, OpenAPI
+    for (const path of ['/robots.txt', '/sitemap.xml']) {
+      const r = await fetchWithTimeout(new URL(path, rawUrl).href, { timeout, headers });
+      if (!r.ok) continue;
+      const found = path.includes('robots') ? parseRobots(r.text) : apiPathsFromUrls(parseSitemap(r.text));
+      for (const f of found) if (/\/(api|graphql|v\d+)\//.test(f)) minedEndpoints.add(f);
+    }
+    for (const path of ['/openapi.json', '/swagger.json', '/api-docs', '/.well-known/openapi.json']) {
+      const r = await fetchWithTimeout(new URL(path, rawUrl).href, { timeout, headers });
+      if (!r.ok) continue;
+      try {
+        const spec = JSON.parse(r.text);
+        const paths = Object.keys(spec.paths ?? {});
+        if (paths.length) {
+          for (const pth of paths) minedEndpoints.add(pth);
+          add({
+            status: 'INFO', category: 'OPENAPI DISCOVERY', severity: 'info', cwe: 'CWE-200',
+            title: `OpenAPI spec at ${path}`, evidence: `${paths.length} paths: ${paths.slice(0, 10).join(', ')}`,
+            reproducibleSteps: [`GET ${path} and enumerate paths/methods.`],
+            remediation: 'Ensure spec exposure is intended; auth on every operation.',
+          });
+          break;
+        }
+      } catch {}
+    }
+  }
+  for (const m of mined) {
+    for (const ep of m.endpoints) minedEndpoints.add(ep);
+    if (m.sourceMap) add({
+      status: 'INFO', category: 'SOURCE MAP', severity: 'low', cwe: 'CWE-200',
+      title: 'JavaScript source map referenced', evidence: `sourceMappingURL=${m.sourceMap}`,
+      reproducibleSteps: ['Fetch the JS bundle and follow sourceMappingURL.'],
+      remediation: 'Disable source maps in production or restrict access.',
+    });
+    for (const s of m.secrets) add({
+      status: 'POTENTIAL', category: 'SECRET IN JS', severity: 'medium', cwe: 'CWE-798',
+      title: `Possible ${s.kind} in client JS (redacted)`,
+      evidence: `${s.redacted} in ${s.sourceUrl || 'inline script'}; value never printed in full`,
+      reproducibleSteps: ['Inspect the JS bundle for the pattern; verify if the credential is live and scoped.'],
+      remediation: 'Rotate if live; move secrets server-side; use scoped public keys only.',
+    });
+  }
+  const allMined = {
+    endpoints: [...minedEndpoints],
+    params: [...new Set(mined.flatMap((m) => m.params))],
+    websockets: [...new Set(mined.flatMap((m) => m.websockets))],
+  };
+  if (allMined.endpoints.length) add({
+    status: 'INFO', category: 'JS MINING', severity: 'info', cwe: 'CWE-200',
+    title: 'Endpoints mined from JS/resources',
+    evidence: `endpoints=[${allMined.endpoints.slice(0, 12).join(', ')}] params=[${allMined.params.join(', ') || 'none'}] websockets=[${allMined.websockets.join(', ') || 'none'}]`,
+    reproducibleSteps: ['Parse JS bundles, OpenAPI, robots/sitemap for endpoint references.'],
+    remediation: 'No action; mined endpoints feed the API checks below.',
+  });
+  for (const token of findJwts(html + ' ' + headerText).slice(0, 3)) {
+    const analysis = analyzeJwt(token);
+    if (!analysis) continue;
+    for (const issue of analysis.issues) add({
+      status: issue.issue === 'alg=none' ? 'VULN' : issue.severity === 'info' ? 'INFO' : 'POTENTIAL',
+      classification: issue.issue === 'alg=none' ? 'CONFIRMED' : undefined,
+      category: 'JWT', severity: issue.severity, cwe: 'CWE-347',
+      title: `JWT: ${issue.issue}`,
+      evidence: `alg=${analysis.header.alg ?? '?'} claims=[${analysis.claims.join(', ')}]; offline analysis only, no brute force`,
+      reproducibleSteps: ['Decode header/payload (base64url) and review alg/kid/exp.'],
+      remediation: 'Pin alg allowlist, validate kid/jku against allowlist, short exp.',
+    });
+  }
+  if (mode === 'lab') {
+    const corsRes = await fetchWithTimeout(rawUrl, {
+      timeout, headers: { ...headers, origin: 'https://attacker.lab' },
+    });
+    const acao = corsRes.headers['access-control-allow-origin'];
+    const acac = corsRes.headers['access-control-allow-credentials'];
+    if (acao === 'https://attacker.lab' && /true/i.test(acac ?? '')) add({
+      status: 'VULN', category: 'CORS', severity: 'high', cwe: 'CWE-942', classification: 'CONFIRMED',
+      title: 'CORS reflects arbitrary origin with credentials (CONFIRMED)',
+      evidence: `Origin https://attacker.lab reflected in ACAO with Allow-Credentials: true; Vary=${corsRes.headers.vary ?? 'absent'}`,
+      reproducibleSteps: ['Send request with foreign Origin header and inspect ACAO/ACAC/Vary.'],
+      remediation: 'Allowlist exact origins; never reflect arbitrary Origin with credentials; Vary: Origin.',
+    });
+    if (!page.headers['x-frame-options'] && !/frame-ancestors/i.test(cspValue ?? '')) add({
+      status: 'INFO', category: 'CLICKJACKING', severity: 'low', cwe: 'CWE-1021',
+      title: 'No clickjacking protection header',
+      evidence: 'Neither X-Frame-Options nor CSP frame-ancestors present',
+      reproducibleSteps: ['Inspect response headers.'],
+      remediation: "Add frame-ancestors 'self' (or X-Frame-Options: SAMEORIGIN).",
+    });
+    for (const ws of submitForms ? allMined.websockets.slice(0, 3) : []) {
+      let wsUrl;
+      try {
+        wsUrl = ws.startsWith('ws') ? ws : new URL(ws, rawUrl).href.replace(/^http/, 'ws');
+        if (new URL(wsUrl).hostname !== url.hostname) continue;
+      } catch { continue; }
+      const marker = generateMarker('HEMKEL_WS');
+      const check = await wsEchoCheck(wsUrl, marker, Math.min(timeout, 4000));
+      if (check.ok && check.reflected) add({
+        status: 'POTENTIAL', category: 'WEBSOCKET REFLECTION', severity: 'medium', cwe: 'CWE-79',
+        parameter: `ws:${new URL(wsUrl).pathname}`,
+        title: 'WebSocket message reflected to client',
+        evidence: `inert marker echoed by ${wsUrl}; reflection alone is not XSS — needs DOM sink on receive`,
+        reproducibleSteps: ['Connect to the WS endpoint in lab, send inert marker, observe echo and client render path.'],
+        remediation: 'Encode WS messages at render; validate message schema server-side.',
+      });
+    }
+  }
+
+  if (mode === 'lab' && submitForms) {
+    progress('api-evidence', 95, 'JSON/API + GraphQL parameter checks (lab only)');
+    const endpoints = new Set();
+    for (const m of html.matchAll(/(?:fetch|axios\.(?:get|post)|XMLHttpRequest)[^'"]*['"]([^'"]+)['"]/g)) endpoints.add(m[1]);
+    for (const m of html.matchAll(/href=["']([^"']*(?:\/api\/|\/graphql)[^"']*)["']/g)) endpoints.add(m[1]);
+    for (const ep of minedEndpoints) endpoints.add(ep);
+    for (const ep of [...endpoints].slice(0, 12)) {
+      let epUrl; try { epUrl = new URL(ep, rawUrl); } catch { continue; }
+      if (epUrl.origin !== url.origin) continue;
+      const marker = generateMarker('HEMKEL_API');
+      const isGraphql = /graphql/i.test(epUrl.pathname);
+      const payload = isGraphql
+        ? { query: 'query($q:String){search(q:$q)}', variables: { q: marker } }
+        : { q: marker, query: marker, search: marker, name: marker };
+      const res = await fetchWithTimeout(epUrl.href, {
+        timeout, method: 'POST', body: JSON.stringify(payload),
+        headers: { ...headers, 'content-type': 'application/json' },
+      });
+      if (!res.ok || !res.text.includes(marker)) continue;
+      const ctype = res.headers['content-type'] ?? '';
+      const htmlServed = /text\/html/i.test(ctype);
+      add({
+        status: htmlServed ? 'POTENTIAL' : 'INFO',
+        category: isGraphql ? 'GRAPHQL REFLECTION' : 'JSON API REFLECTION',
+        severity: htmlServed ? 'medium' : 'info', cwe: 'CWE-79',
+        parameter: `json:${epUrl.pathname}`,
+        classification: htmlServed ? 'POTENTIAL' : 'INFORMATIONAL',
+        title: `${isGraphql ? 'GraphQL variables' : 'JSON body'} parameter reflected (${ctype || 'no content-type'})`,
+        evidence: `inert marker in ${isGraphql ? 'GraphQL variables' : 'JSON body'} reflected in response; content-type=${ctype || 'none'}${htmlServed ? ' — HTML-served JSON reflection can reach XSS contexts' : ' — JSON content-type, reflection alone is not XSS'}`,
+        reproducibleSteps: [`In lab/authorized scope: POST JSON with inert marker to ${epUrl.pathname} and inspect reflection + content-type.`],
+        remediation: 'Serve JSON as application/json with nosniff; encode values for the render context on clients.',
+      });
     }
   }
 
@@ -527,7 +700,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
         ...form, fields: htmlInv.fields.filter((f) => f.formIndex === formIdx),
       }));
       verification = await verifyWithBrowser(rawUrl,
-        { getParams: planParams, forms: planForms, submitForms, html, csp: cspValue },
+        { getParams: planParams, forms: planForms, submitForms, html, csp: cspValue, headers, collectorOrigin: blindCollector?.origin ?? null, websockets: allMined.websockets },
         { headless, timeout, evidenceDir, executablePath: chromiumPath });
       if (!verification.available) {
         add({
@@ -567,6 +740,9 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     }
   }
 
+  const links = [...new Set([...html.matchAll(/href=["']([^"'#]+)["']/g)]
+    .map((m) => { try { return new URL(m[1], rawUrl).href; } catch { return null; } })
+    .filter((u) => u && new URL(u).origin === url.origin))];
   progress('dedup', 98, 'deduplicating findings');
   const deduped = dedupeFindings(findings);
   const summary = {
@@ -577,7 +753,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   };
   progress('done', 100, `scan complete: ${summary.total} findings`);
   return {
-    url: rawUrl, mode, local, authorized: Boolean(authorized), inventory,
+    url: rawUrl, mode, local, authorized: Boolean(authorized), inventory, links,
     engines: injection.engines, findings: deduped, summary,
     verification: verification ? {
       available: verification.available, engine: verification.engine ?? null,
@@ -592,8 +768,94 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
 }
 
 export async function scanUrls(urls, opts = {}, emit = {}) {
-  const results = await pool(urls, opts.concurrency ?? 3, (u) => scanTarget(u, opts, emit));
-  const findings = dedupeFindings(results.flatMap((r) => r.findings));
+  const crawl = opts.crawl !== false;
+  const crawlDepth = opts.crawlDepth ?? 2;
+  const maxPages = opts.maxPages ?? 10;
+  // Blind lab collector: local-only, started for lab/authorized scans so a
+  // stored plant can prove execution via callback to 127.0.0.1 only.
+  let collector = null;
+  const anyLab = urls.some((u) => isLocalTarget(u)) || opts.authorized;
+  if (anyLab && opts.blind !== false) {
+    collector = createLocalCollector();
+    const addr = await collector.listen(0);
+    collector.origin = `http://127.0.0.1:${addr.port}`;
+  }
+  const scanOpts = { ...opts, blindCollector: collector ? { origin: collector.origin } : null };
+  // Subdomain discovery (passive CT + Wayback). Authorized: subdomains are
+  // crawled + auto-tested in the same command. Public passive: listed only.
+  const reconFindings = [];
+  const first = urls[0];
+  if (first && !isLocalTarget(first) && opts.subdomains !== false) {
+    const domain = new URL(first).hostname.replace(/^www\./, '');
+    let subs = [];
+    try { subs = await subdomainsFromCt(domain); } catch (e) {
+      reconFindings.push({ url: first, status: 'INFO', category: 'SUBDOMAIN RECON', severity: 'info', cwe: 'CWE-200',
+        title: 'Subdomain CT lookup failed', evidence: String(e.message).slice(0, 160),
+        reproducibleSteps: ['Query crt.sh for the domain.'], remediation: 'No action.' });
+    }
+    if (subs.length) {
+      reconFindings.push({ url: first, status: 'INFO', category: 'SUBDOMAIN RECON', severity: 'info', cwe: 'CWE-200',
+        title: `${subs.length} subdomains from certificate transparency`,
+        evidence: subs.slice(0, 20).join(', ') + (opts.authorized ? ' — authorized: crawling + auto-testing in this run' : ' — passive: listed only, not touched'),
+        reproducibleSteps: ['Query crt.sh CT logs for the domain.'],
+        remediation: 'Review forgotten/staging subdomains; remove dangling DNS.' });
+      if (opts.authorized) {
+        for (const sub of subs.slice(0, opts.maxSubdomains ?? 5)) {
+          const u = `https://${sub}/`;
+          if (!urls.includes(u)) urls.push(u);
+        }
+      }
+    }
+    try {
+      const archived = await waybackUrls(domain);
+      const apiPaths = apiPathsFromUrls(archived);
+      if (apiPaths.length) reconFindings.push({ url: first, status: 'INFO', category: 'WAYBACK API RECON', severity: 'info', cwe: 'CWE-200',
+        title: 'API paths from Wayback archive', evidence: apiPaths.slice(0, 15).join(', '),
+        reproducibleSteps: ['Query Wayback CDX for archived URLs.'],
+        remediation: 'Ensure legacy API endpoints are decommissioned or authenticated.' });
+    } catch {}
+  }
+  const results = [];
+  const visited = new Set();
+  const normalize = (u) => { const x = new URL(u); x.hash = ''; return x.href; };
+  let frontier = urls.map((u) => ({ url: u, depth: 0 }));
+  try {
+    while (frontier.length && results.length < maxPages) {
+      const batch = frontier.filter(({ url }) => !visited.has(normalize(url)))
+        .slice(0, maxPages - results.length);
+      frontier = [];
+      if (!batch.length) break;
+      for (const { url } of batch) visited.add(normalize(url));
+      const batchResults = await pool(batch, opts.concurrency ?? 3, ({ url }) => scanTarget(url, scanOpts, emit));
+      results.push(...batchResults);
+      // Crawl only in lab/authorized mode: passive public stays single-GET.
+      if (crawl) {
+        for (const [i, r] of batchResults.entries()) {
+          if (r.mode !== 'lab' || batch[i].depth >= crawlDepth) continue;
+          for (const link of r.links ?? []) {
+            if (!visited.has(normalize(link))) frontier.push({ url: link, depth: batch[i].depth + 1 });
+          }
+        }
+      }
+    }
+    if (collector && collector.hits.length) {
+      const hit = collector.hits[0];
+      const blindFinding = {
+        url: urls[0], status: 'VULN', category: 'BLIND/STORED XSS', severity: 'high', cwe: 'CWE-79',
+        parameter: 'stored-form', classification: 'CONFIRMED', proofType: 'callback',
+        title: 'Blind/Stored XSS CONFIRMED by local collector callback',
+        evidence: `local collector (127.0.0.1 only) received ${collector.hits.length} hit(s); marker=${hit.marker} origin=${hit.origin} at=${hit.at}. Callback proves stored value executed in a render context; no external collector, no cookie/DOM collected.`,
+        reproducibleSteps: ['In lab: submit stored form (one-command scan does this), revisit render surface, observe local collector hit.'],
+        remediation: 'Encode/sanitize stored rich text at render time on every surface.',
+      };
+      results[0].findings.push(blindFinding);
+      emit.onFinding?.(blindFinding);
+    }
+  } finally {
+    if (collector) await collector.close().catch(() => {});
+  }
+  for (const f of reconFindings) emit.onFinding?.(f);
+  const findings = dedupeFindings([...reconFindings, ...results.flatMap((r) => r.findings)]);
   return {
     tool: 'xss.js Web Injection Research Toolkit', generatedAt: new Date().toISOString(),
     targets: results, findings,

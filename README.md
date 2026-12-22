@@ -21,8 +21,17 @@ That is the only command you need. It runs everything automatically:
 - Playwright Chromium verification with **CONFIRMED / POTENTIAL /
   FALSE POSITIVE** classification from real DOM observation, sink tracking,
   console/network evidence (lab/authorized targets)
+- crawl of same-origin pages (lab/authorized) and subdomain discovery from
+  certificate transparency + Wayback (authorized: subdomains auto-tested;
+  public passive: listed only)
+- API endpoints collected from JS bundles, OpenAPI/Swagger, HTML, robots.txt,
+  sitemap.xml, .well-known and Wayback, then auto-tested (JSON + GraphQL)
+- JS mining (endpoints, params, source maps, redacted secrets), tech
+  fingerprint, JWT offline analysis, CORS/cache checks, WebSocket checks
+- blind/stored proof via a local-only collector callback (lab)
 - evidence saved to `reports/evidence/`
-- reports written to `reports/report.json` and `reports/report.html`
+- reports written to `reports/report.json`, `reports/report.html` and
+  `reports/report.sarif` (CI gate: `--fail-on confirmed`, diff: `--diff`)
 
 Public targets are **passive-only automatically** (single GET + offline
 analysis, findings capped at POTENTIAL). Localhost/lab targets run the full
