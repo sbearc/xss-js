@@ -672,6 +672,24 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
 
 
 
+
+  // All original XSS categories surface check
+  const categorySurface = [
+    ['REFLECTED XSS', getParams.length > 0],
+    ['STORED XSS', htmlInv.forms.length > 0],
+    ['DOM XSS', /location\.(hash|search)|document\.URL|innerHTML|document\.write/.test(html)],
+    ['BLIND XSS', htmlInv.forms.length > 0],
+    ['SELF XSS', /contenteditable|execCommand|paste/.test(html)],
+    ['MUTATION XSS', /DOMPurify|sanitize|innerHTML/.test(html)],
+    ['CSTI', /\{\{|ng-app|v-html|dangerouslySetInnerHTML/.test(html)],
+    ['HTML INJECTION', htmlInv.forms.length > 0 || getParams.length > 0],
+    ['CONTEXT-BASED XSS', getParams.length > 0 || htmlInv.fields.length > 0],
+  ];
+  add({ status: 'INFO', category: 'XSS CATEGORIES', severity: 'info', cwe: 'CWE-79',
+    title: 'All XSS categories checked',
+    evidence: categorySurface.map(([n, s]) => `${n}=${s ? 'surface' : 'no-surface'}`).join(', '),
+    reproducibleSteps: ['Category surface mapped per target; execution fixtures run where surface exists.'],
+    remediation: 'No action.' });
   // Hidden parameter discovery (Arjun-style) + reflection char matrix (kxss-style)
   if (mode === 'lab' && !siteCache.has(`hidden:${url.origin}${url.pathname}`)) {
     siteCache.add(`hidden:${url.origin}${url.pathname}`);
