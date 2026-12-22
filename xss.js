@@ -137,8 +137,15 @@ async function dorkTargets(query) {
   console.error(`scope: ${site ?? 'all'} -> ${scoped.length} in-scope`);
   return [...new Set(scoped)].slice(0, 20).join(',');
 }
+async function githubSearchTargets(searchUrl) {
+  const q = new URL(searchUrl).searchParams.get('q') ?? '';
+  const data = await fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&per_page=20`, { headers: { 'user-agent': 'xss.js' } }).then((r) => r.json()).catch(() => ({}));
+  const urls = (data.items ?? []).map((r) => r.homepage || r.html_url).filter(Boolean);
+  console.error(`github search: ${q} -> ${urls.length} targets`);
+  return urls.join(',');
+}
 async function runAutoscan(opts, c) {
-  const rawUrls = opts.dork ? await dorkTargets(String(opts.dork)) : String(requireValue(opts.url, '--url <url>', 'Example: node xss.js --url example.com'));
+  const rawUrls = opts.url && String(opts.url).includes('github.com/search') ? await githubSearchTargets(String(opts.url)) : opts.dork ? await dorkTargets(String(opts.dork)) : String(requireValue(opts.url, '--url <url>', 'Example: node xss.js --url example.com'));
   if (opts.dork && !rawUrls) throw new ToolkitError('Dork returned 0 targets (engines blocked). Try another query.', 'E_DORK');
   const urls = rawUrls.split(',').map((u) => { u = u.trim(); return /^\w+:\/\//.test(u) ? u : `https://${u}`; }).filter(Boolean);
   const timeout = Number(opts.timeout ?? 10000);
