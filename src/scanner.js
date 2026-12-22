@@ -1031,6 +1031,14 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
               if (!visited.has(normalize(epUrl.href))) frontier.push({ url: epUrl.href, depth: batch[i].depth + 1, priority: 3 });
             } catch {}
           }
+          // sequential path probing: /level1 -> /level2../level10
+          const seq = new URL(r.url).pathname.match(/^(.*\D)(\d+)(\/?)$/);
+          if (seq && batch[i].depth < crawlDepth) {
+            for (let n = Number(seq[2]) + 1; n <= Number(seq[2]) + 9; n++) {
+              const u = new URL(r.url); u.pathname = `${seq[1]}${n}${seq[3]}`; u.search = '';
+              if (!visited.has(normalize(u.href))) frontier.push({ url: u.href, depth: batch[i].depth + 1, priority: 1 });
+            }
+          }
           for (const link of r.links ?? []) {
             if (!visited.has(normalize(link))) frontier.push({ url: link, depth: batch[i].depth + 1 });
           }
