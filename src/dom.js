@@ -73,7 +73,7 @@ export function scanDom(source) {
   lines.forEach((line, i) => {
     const hasSource = SOURCES.some((s) => s.pattern.test(line));
     const sink = SINKS.find((s) => s.pattern.test(line));
-    if (hasSource && sink) flowHints.push({ type: 'same-line', line: i + 1, sink: sink.name, code: line.trim().slice(0, 200) });
+    if (hasSource && sink && line.length < 500) flowHints.push({ type: 'same-line', line: i + 1, sink: sink.name, code: line.trim().slice(0, 200) });
   });
   const taintedVars = new Map();
   lines.forEach((line, i) => {
