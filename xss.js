@@ -140,7 +140,7 @@ async function dorkTargets(query) {
 }
 async function githubSearchTargets(searchUrl) {
   const q = new URL(searchUrl).searchParams.get('q') ?? '';
-  const data = await fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&per_page=20&sort=updated&order=desc`, { headers: { 'user-agent': 'xss.js' } }).then((r) => r.json()).catch(() => ({}));
+  const data = await fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&per_page=100&sort=updated&order=desc`, { headers: { 'user-agent': 'xss.js' } }).then((r) => r.json()).catch(() => ({}));
   const urls = (data.items ?? []).map((r) => r.homepage).filter((u) => u && !u.includes('github.com'));
   console.error(`github search: ${q} -> ${urls.length} targets`);
   console.error('=== DORKING RESULTS ===');
@@ -150,7 +150,7 @@ async function githubSearchTargets(searchUrl) {
 }
 async function runAutoscan(opts, c) {
   const rawUrls = opts.url && String(opts.url).includes('github.com/search') ? await githubSearchTargets(String(opts.url)) : opts.dork ? await dorkTargets(String(opts.dork)) : String(requireValue(opts.url, '--url <url>', 'Example: node xss.js --url example.com'));
-  if (opts.dork && !rawUrls) throw new ToolkitError('Dork returned 0 targets (engines blocked). Try another query.', 'E_DORK');
+  if ((opts.dork || String(opts.url).includes('github.com/search')) && !rawUrls) throw new ToolkitError('Dork returned 0 targets (engines blocked). Try another query.', 'E_DORK');
   const urls = rawUrls.split(',').map((u) => { u = u.trim(); return /^\w+:\/\//.test(u) ? u : `https://${u}`; }).filter(Boolean);
   const timeout = Number(opts.timeout ?? 10000);
   const concurrency = Number(opts.concurrency ?? 20);
