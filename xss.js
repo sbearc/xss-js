@@ -182,6 +182,7 @@ async function runAutoscan(opts, c) {
       else progressStream.write(bar + '\n');
     },
     onFinding: (f) => {
+      if (f.status === 'INFO' && !opts.verbose) return;
       if (!textMode) return;
       const color = f.status === 'VULN' ? c.red : f.status === 'POTENTIAL' ? c.yellow : c.gray;
       if (process.stdout.isTTY) process.stdout.write('\r' + ' '.repeat(104) + '\r');
