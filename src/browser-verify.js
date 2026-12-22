@@ -735,7 +735,7 @@ export class BrowserVerifier {
               if (page.url() !== rawUrl) await page.goto(rawUrl, { waitUntil: 'load' }).catch(() => {});
               for (const input of await collect(INPUT_SELECTOR)) await inject(input, fixture.probe);
               for (const b of await collect(BUTTON_SELECTOR)) {
-                if (await b.click({ timeout: 1000 }).then(() => true).catch(() => false)) buttonsClicked += 1;
+                if (await b.click({ timeout: 200 }).then(() => true).catch(() => false)) buttonsClicked += 1;
               }
               await page.waitForTimeout(80);
               if (await executedAnywhere()) { executedFixture = fixture.context; break; }
