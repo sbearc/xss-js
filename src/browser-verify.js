@@ -475,7 +475,7 @@ export class BrowserVerifier {
             : obs.elementParsed
               ? `Chromium: markup parsed but script execution blocked/unproven${cspAssessment.blocksInlineScript ? ' (CSP blocks inline handlers)' : ''} — not XSS-confirmed`
               : 'Chromium: execution fixtures not parsed in any context (absent/escaped)',
-          detail: evidence, evidenceFiles: saved, pocUrl: pocUrlFor(rawUrl, param.name),
+          detail: evidence, evidenceFiles: saved, pocUrl: (() => { const u = new URL(rawUrl); u.searchParams.set(param.name, best.fixture.probe.replace(/window\.__xssExec=[^;"' ]+/g, "alert('XSS')")); return u.href; })(),
         });
         await best.page.close().catch(() => {});
       }
