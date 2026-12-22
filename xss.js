@@ -127,8 +127,8 @@ async function injectionInput(opts) {
 async function runAutoscan(opts, c) {
   const urls = String(requireValue(opts.url, '--url <url>', 'Example: node xss.js --url https://example.com'))
     .split(',').map((u) => u.trim()).filter(Boolean);
-  const timeout = Number(opts.timeout ?? 6000);
-  const concurrency = Number(opts.concurrency ?? 5);
+  const timeout = Number(opts.timeout ?? 4000);
+  const concurrency = Number(opts.concurrency ?? 8);
   if (!Number.isFinite(timeout) || timeout < 100) throw new ToolkitError(`Invalid --timeout ${opts.timeout} (ms, >=100)`, 'E_USAGE');
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 20) throw new ToolkitError(`Invalid --concurrency ${opts.concurrency} (1-20)`, 'E_USAGE');
   const format = opts.format ?? (opts.json ? 'json' : 'text');
