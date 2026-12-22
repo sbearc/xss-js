@@ -174,7 +174,7 @@ async function runAutoscan(opts, c) {
     evidenceDir: opts['evidence-dir'] ?? 'reports/evidence',
   }, {
     onProgress: ({ percent, message }) => {
-      if (!progressStream.isTTY && !opts.verbose) return; // simple output
+      if (!opts.verbose) return; // simple output: no progress spam
       const width = 24;
       const filled = Math.round((percent / 100) * width);
       const bar = `[${'#'.repeat(filled)}${'-'.repeat(width - filled)}] ${String(percent).padStart(3)}% ${message}`;
