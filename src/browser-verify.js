@@ -133,6 +133,9 @@ export function contextFixtures(marker) {
     { context: 'patt-video', probe: `<video><source onerror="${flag}">` },
     { context: 'patt-uppercase', probe: `<SVG ONLOAD="${flag}">` },
     { context: 'patt-data-uri', probe: `data:text/html,<script>${flag}</script>`, click: true },
+    { context: 'thm-crlf', probe: `y\r\n\r\n<img src=x onerror="${flag}">` },
+    { context: 'thm-tiny', probe: `<svg onload=${flag}>` },
+    { context: 'thm-tab-evasion', probe: `<img src="jav&#x09;ascript:${flag}">`, click: true },
   ];
 
   // Generated payload library: tag x event x mutation (flag-only execution)
