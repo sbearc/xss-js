@@ -133,7 +133,10 @@ async function dorkTargets(query) {
     urls = [...b.matchAll(/href="(https?:\/\/[^"]+)"/g)].map((m) => m[1]).filter((u) => !/bing|microsoft/.test(u));
   }
   console.error(`dork: ${query} -> ${urls.length} targets`);
-  return [...new Set(urls)].slice(0, 20).join(',');
+  const site = /site:([\w.-]+)/.exec(query)?.[1];
+  const scoped = site ? urls.filter((u) => { try { return new URL(u).hostname.endsWith(site); } catch { return false; } }) : urls;
+  console.error(`scope: ${site ?? 'all'} -> ${scoped.length} in-scope`);
+  return [...new Set(scoped)].slice(0, 20).join(',');
 }
 async function runAutoscan(opts, c) {
   const rawUrls = opts.dork ? await dorkTargets(String(opts.dork)) : String(requireValue(opts.url, '--url <url>', 'Example: node xss.js --url example.com'));
