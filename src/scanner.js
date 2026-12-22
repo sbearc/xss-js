@@ -630,7 +630,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     });
     const acao = corsRes.headers['access-control-allow-origin'];
     const acac = corsRes.headers['access-control-allow-credentials'];
-    const cookieAuth = Boolean(corsRes.headers['set-cookie'] || page.headers['set-cookie']);
+    const cookieAuth = /session|auth|token|sid/i.test(String(corsRes.headers['set-cookie'] ?? page.headers['set-cookie'] ?? ''));
     if (acao === 'https://attacker.lab' && /true/i.test(acac ?? '')) add({
       status: cookieAuth ? 'VULN' : 'POTENTIAL', category: 'CORS',
       severity: cookieAuth ? 'high' : 'medium', cwe: 'CWE-942',

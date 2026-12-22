@@ -117,7 +117,7 @@ export function defineModule(config) {
     // sink => informational; POTENTIAL severity is one level below the
     // category CONFIRMED severity (never raised on assumption).
     for (const sink of sinks) {
-      const linkedSource = sourceHits[0] ?? null; // mapped URL params alone do not link a code sink
+      const linkedSource = sourceHits.find((s) => s.line === sink.line) ?? null; // same-line source->sink only
       const missingRequiredContext = config.sinkRequires && !config.sinkRequires.test(text);
       const sanitizedLine = GENERIC_SANITIZER.test(sink.code)
         || sanitizers.some((s) => s.line === sink.line);
