@@ -700,6 +700,29 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
 
 
 
+
+  // Path + Header XSS (XSSRush-style vectors)
+  if (mode === 'lab') {
+    const marker = generateMarker('HEMKEL_PATH');
+    const pathUrl = new URL(rawUrl);
+    pathUrl.pathname = pathUrl.pathname.replace(/\/?$/, `/${encodeURIComponent('<svg onload=alert(1)>' + marker)}`);
+    const pathRes = await fetchWithTimeout(pathUrl.href, { timeout, headers });
+    if (pathRes.ok && pathRes.text.includes(marker) && pathRes.text.includes('<svg')) add({
+      status: 'POTENTIAL', category: 'PATH XSS', severity: 'medium', cwe: 'CWE-79',
+      title: 'Path segment reflects markup', evidence: `path probe reflected: ${pathUrl.pathname}`,
+      reproducibleSteps: ['Request path with inert markup marker and check reflection.'],
+      remediation: 'Encode path segment reflections.' });
+    for (const hdr of ['user-agent', 'referer', 'x-forwarded-for']) {
+      const hm = generateMarker('HEMKEL_HDR');
+      const res = await fetchWithTimeout(rawUrl, { timeout, headers: { ...headers, [hdr]: `<svg onload=alert(1)>${hm}` } });
+      if (res.ok && res.text.includes(hm) && res.text.includes('<svg')) add({
+        status: 'POTENTIAL', category: 'HEADER XSS', severity: 'medium', cwe: 'CWE-79',
+        parameter: hdr, title: `Header ${hdr} reflects markup`,
+        evidence: `${hdr} probe reflected in response`,
+        reproducibleSteps: [`Send ${hdr} with inert markup marker.`],
+        remediation: 'Encode header reflections; never reflect headers into HTML.' });
+    }
+  }
   // WAF fingerprint from response headers
   {
     const h = JSON.stringify(page.headers).toLowerCase();
