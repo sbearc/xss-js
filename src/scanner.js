@@ -668,6 +668,27 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   }
 
 
+
+  // Hidden parameter discovery (Arjun-style) + reflection char matrix (kxss-style)
+  if (mode === 'lab' && !siteCache.has(`hidden:${url.origin}${url.pathname}`)) {
+    siteCache.add(`hidden:${url.origin}${url.pathname}`);
+    const wordlist = ['q','query','search','id','name','user','email','url','redirect','next','callback','debug','admin','test','page','file','path','lang','locale','theme','color','title','desc','comment','message','input','data','key','token','ref','source','target','view','mode','type','format','output','template','preview','share','invite','code','state'];
+    const baseline = await fetchWithTimeout(rawUrl, { timeout, headers });
+    const found = [];
+    for (const name of wordlist) {
+      const u = new URL(rawUrl); const marker = generateMarker('HEMKEL_HP');
+      u.searchParams.set(name, marker);
+      const res = await fetchWithTimeout(u.href, { timeout, headers });
+      if (res.ok && res.text.includes(marker) && !baseline.text.includes(marker)) found.push(name);
+    }
+    if (found.length) add({
+      status: 'POTENTIAL', category: 'HIDDEN PARAMETER', severity: 'medium', cwe: 'CWE-79',
+      title: 'Hidden parameter(s) reflect input',
+      evidence: `reflected hidden params: ${found.join(', ')} (Arjun-style wordlist, marker reflection)`,
+      reproducibleSteps: ['Set each hidden parameter to an inert marker and check reflection context.'],
+      remediation: 'Remove debug/hidden params in production; encode reflected values.',
+    });
+  }
   // Service worker + file-upload SVG + self/second-order surfaces
   if (/serviceWorker\.register/.test(html)) add({
     status: 'POTENTIAL', category: 'SERVICE WORKER', severity: 'medium', cwe: 'CWE-79',
