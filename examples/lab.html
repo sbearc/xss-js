@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Local XSS lab page (inert marker demo)</title></head>
+<body>
+  <h1>Search results for: HEMKEL_XSS_MARKER_DEMO</h1>
+  <form action="/search" method="get">
+    <input type="text" name="q" value="HEMKEL_XSS_MARKER_DEMO">
+    <input type="hidden" name="csrf" value="demo-token">
+    <input type="hidden" name="returnTo" value="/dashboard">
+    <textarea name="comment" placeholder="comment"></textarea>
+    <select name="sort"><option>newest</option></select>
+    <button type="submit">Search</button>
+  </form>
+  <a href="/profile?name=HEMKEL_XSS_MARKER_DEMO">profile</a>
+  <div title='HEMKEL_XSS_MARKER_DEMO'>hover</div>
+  <div id="out"></div>
+  <script>
+    const q = new URLSearchParams(location.search).get('q');
+    const hash = location.hash.slice(1);
+    document.getElementById('out').innerHTML = hash;
+    const label = 'HEMKEL_XSS_MARKER_DEMO';
+    window.addEventListener('message', (e) => { document.getElementById('out').innerHTML = e.data; });
+  </script>
+</body>
+</html>

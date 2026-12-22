@@ -1,0 +1,466 @@
+#!/usr/bin/env node
+/**
+ * xss.js — XSS Research & Testing Toolkit (CLI entry point).
+ *
+ * Inert-by-default: generates unique markers + punctuation probes that
+ * cannot execute, analyzes local files/URLs/headers statically, and writes
+ * JSON/HTML reports. It sends nothing over the network (the optional
+ * collector binds to 127.0.0.1 only) and never labels a finding "valid XSS"
+ * without reproducible execution proof gathered by the researcher.
+ *
+ * Usage: node xss.js <command> [options]   (see `node xss.js help`)
+ */
+import { readFile, writeFile } from 'node:fs/promises';
+import { CATEGORIES, getCategory } from './src/categories.js';
+import { generateMarker, inertPolyglot, templateProbe } from './src/marker.js';
+import { describeEncoding, survivalMatrix } from './src/encoding.js';
+import { detectContexts } from './src/context.js';
+import { analyzeUrl, analyzeHeaders } from './src/inputs.js';
+import { inventoryHtml } from './src/html.js';
+import { scanDom } from './src/dom.js';
+import { blindPlan, createLocalCollector } from './src/blind.js';
+import { analyze } from './src/analyzer.js';
+import { toJson, toHtml } from './src/report.js';
+import { createPalette, severityColor } from './src/colors.js';
+import { ToolkitError, requireValue } from './src/errors.js';
+import { INJECTION_MODULES, getInjectionModule, analyzeInjections, validateAllLabs, fingerprintEngines, inertEngineProbes } from './src/injection/index.js';
+import { scanUrls, formatFindingLine } from './src/scanner.js';
+
+function parseArgs(argv) {
+  const opts = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const key = a.slice(2);
+      if (['json', 'polyglot', 'no-color', 'help', 'injections', 'probes', 'authorized', 'passive', 'submit-forms', 'verify', 'headless', 'headed'].includes(key)) opts[key] = true;
+      else opts[key] = argv[++i];
+    } else opts._.push(a);
+  }
+  return opts;
+}
+
+const HELP = `xss.js — Web Injection Research Toolkit (inert by default, local lab / authorized only)
+
+Quick start:
+  node xss.js --url https://example.com
+                                      Automatic integrated scan. Public target = PASSIVE
+                                      (single GET + offline analysis, no payloads/callbacks,
+                                      findings capped at POTENTIAL). Localhost/lab or
+                                      --authorized enables inert-marker checks + verification
+                                      before any [VULN] label.
+  node xss.js --url http://127.0.0.1:3000/?q=test [--timeout 10000] [--concurrency 3]
+          [--format text|json|html] [--out report.html] [--authorized] [--passive]
+          [--submit-forms]            --submit-forms: also POST inert markers (lab only)
+          [--browser chromium] [--headless] [--verify] [--evidence-dir reports/evidence]
+                                      Playwright Chromium VERIFICATION engine (separate from
+                                      detection): CONFIRMED/POTENTIAL/FALSE POSITIVE from DOM,
+                                      sink tracking, console/network evidence. Lab/authorized
+                                      only; falls back to vm/static if Chromium unavailable.
+                                      Example: node xss.js --url http://127.0.0.1:31337/?q=test \
+                                        --browser chromium --headless --verify
+  node xss.js --help                  This help
+
+Commands:
+  autoscan --url <url>[,<url>...]     Same automatic scan, explicit command form
+  categories [--json]                 List all XSS categories with evidence rules
+  category <id>                       Detail one category (reflected, stored, dom-based,
+                                      blind, self, mutation, csti, html-injection, context-based)
+  marker [--prefix HEMKEL_XSS] [--polyglot] [--json]
+                                      Generate a unique inert marker (+ inert polyglot probe)
+  analyze --file page.html [--js app.js] [--url "http://localhost/?q=x#frag"]
+          [--headers headers.txt] [--marker MARKER]
+          [--format text|json|html] [--out report.html]
+                                      Full analysis: inputs, reflections, DOM flow, defenses
+  scan --file app.js [--json]         Static DOM source/sink scan
+  inputs --file page.html [--json]    Forms, fields (incl. hidden), handlers, URL attrs
+  context --file page.html --marker MARKER [--json]
+                                      Classify each marker reflection context
+  url --url "http://localhost:3000/a/b?q=1#tab=x" [--json]
+  headers --file headers.txt [--json] Analyze HTTP headers (or --text "Referer: ...")
+  encoding --input "..." [--output "..."] [--json]
+                                      Encoding layers + probe-character survival matrix
+  blind-plan [--fields a,b,c] [--json]
+                                      Blind XSS plan with unique markers (sends nothing)
+  collector [--port 8787]             LOCAL-ONLY (127.0.0.1) blind-XSS lab collector
+  injection [--json]                  List 16 Web Injection modules (HTML/CSS/SSTI/CSTI/JS/SVG/
+                                      Markdown/XML/JSON/SQL-NoSQL/CRLF/Open Redirect/Path
+                                      Traversal/HPP/Prototype Pollution/DOM Clobbering)
+  injection <id> [--file f] [--url u] [--headers h.txt] [--marker M] [--json]
+                                      Run one injection module (no file = metadata + inert marker)
+  inject-scan [--file f] [--js app.js] [--url u] [--headers h.txt] [--marker M]
+          [--format text|json|html] [--out report.html]
+                                      Run ALL injection modules; findings carry status
+                                      (confirmed/potential/informational), CWE, severity,
+                                      evidence, affected parameter, repro steps, remediation
+  engines [--file f | --text "..."] [--probes] [--json]
+                                      Passive template-engine fingerprint (Jinja2, Twig,
+                                      Nunjucks, Handlebars, EJS, Pug, Freemarker) + inert probes
+  lab-validate [--json]               Validate every injection detector on its local-lab sample
+  help                                This help
+
+Global: --no-color, NO_COLOR=1
+Evidence rule: reflection/sink/surviving chars != XSS. "Valid" requires
+reproducible execution proof in an authorized environment.`;
+
+async function readOptFile(opts, key = 'file') {
+  const path = requireValue(opts[key], `--${key} <path>`, 'See: node xss.js help');
+  try { return await readFile(path, 'utf8'); }
+  catch (e) { throw new ToolkitError(`Cannot read ${path}: ${e.code ?? e.message}`, 'E_IO'); }
+}
+
+function printJson(value) { console.log(JSON.stringify(value, null, 2)); }
+
+function printInjectionFindings(c, findings) {
+  for (const f of findings) {
+    const color = f.status === 'confirmed' ? c.red : f.status === 'potential' ? c.yellow : c.gray;
+    console.log(`\n${color(`[${f.status}]`)} ${c.bold(f.title)} ${c.gray(`(${f.category} · ${f.cwe} · severity=${f.severity})`)}`);
+    if (f.evidence) console.log(c.gray(`  evidence: ${f.evidence}`));
+    if (f.affectedParameter) console.log(`  affected: ${f.affectedParameter}${f.context ? ` · context: ${f.context}` : ''}`);
+    console.log(c.blue(`  fix: ${f.remediation}`));
+  }
+}
+
+async function injectionInput(opts) {
+  const text = [opts.file ? await readOptFile(opts, 'file') : '', opts.js ? await readOptFile(opts, 'js') : '', opts.text ?? '']
+    .filter(Boolean).join('\n');
+  const headers = opts.headers ? await readOptFile(opts, 'headers') : null;
+  return { text, url: opts.url ?? null, headers, marker: opts.marker ?? null };
+}
+
+async function runAutoscan(opts, c) {
+  const urls = String(requireValue(opts.url, '--url <url>', 'Example: node xss.js --url https://example.com'))
+    .split(',').map((u) => u.trim()).filter(Boolean);
+  const timeout = Number(opts.timeout ?? 10000);
+  const concurrency = Number(opts.concurrency ?? 3);
+  if (!Number.isFinite(timeout) || timeout < 100) throw new ToolkitError(`Invalid --timeout ${opts.timeout} (ms, >=100)`, 'E_USAGE');
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 20) throw new ToolkitError(`Invalid --concurrency ${opts.concurrency} (1-20)`, 'E_USAGE');
+  const format = opts.format ?? (opts.json ? 'json' : 'text');
+  if (!['text', 'json', 'html'].includes(format)) throw new ToolkitError(`Unknown --format ${format} (text|json|html)`, 'E_USAGE');
+  const textMode = format === 'text' && !opts.out;
+  const progressStream = textMode ? process.stdout : process.stderr;
+
+  console.error(c.bold(c.cyan('🕶️  xss.js automatic Web Injection scan')));
+  console.error(c.gray(`targets=${urls.length} timeout=${timeout}ms concurrency=${concurrency}` +
+    `${opts.authorized ? ' AUTHORIZED (inert checks on)' : ''}${opts.passive ? ' PASSIVE forced' : ''}`));
+
+  if (opts.browser && opts.browser !== 'chromium') throw new ToolkitError(`Unsupported --browser ${opts.browser} (only chromium)`, 'E_USAGE');
+  const result = await scanUrls(urls, {
+    timeout, concurrency,
+    authorized: Boolean(opts.authorized), passive: Boolean(opts.passive),
+    submitForms: Boolean(opts['submit-forms']),
+    verify: Boolean(opts.verify || opts.browser),
+    browser: opts.browser ?? null,
+    headless: !opts.headed,
+    evidenceDir: opts['evidence-dir'] ?? null,
+  }, {
+    onProgress: ({ percent, message }) => {
+      const width = 24;
+      const filled = Math.round((percent / 100) * width);
+      const bar = `[${'#'.repeat(filled)}${'-'.repeat(width - filled)}] ${String(percent).padStart(3)}% ${message}`;
+      if (progressStream.isTTY) progressStream.write(`\r${bar}`.padEnd(110) + (percent === 100 ? '\n' : ''));
+      else progressStream.write(bar + '\n');
+    },
+    onFinding: (f) => {
+      if (!textMode) return;
+      const color = f.status === 'VULN' ? c.red : f.status === 'POTENTIAL' ? c.yellow : c.gray;
+      if (process.stdout.isTTY) process.stdout.write('\r' + ' '.repeat(110) + '\r');
+      console.log(color(formatFindingLine(f)));
+      console.log(c.gray(`       param=${f.parameter ?? '-'} severity=${f.severity} ${f.cwe}${f.classification ? ` classification=${f.classification}` : ''} | ${f.title}`));
+      console.log(c.gray(`       repro: ${f.reproducibleSteps[0]}`));
+      console.log(c.blue(`       fix: ${f.remediation}`));
+    },
+  });
+
+  for (const e of result.summary.errors) console.error(c.red(`[ERROR] ${e.url} - ${e.error}`));
+  const s = result.summary;
+  const summaryLine = `Summary: targets=${s.targets} total=${s.total} VULN=${s.VULN} POTENTIAL=${s.POTENTIAL} INFO=${s.INFO} errors=${s.errors.length}`;
+  if (opts.out || format !== 'text') {
+    const reportShape = {
+      ...result, generatedAt: result.generatedAt,
+      evidenceRule: 'Passive for public targets without explicit authorization; VULN only after lab/authorized verification with inert markers.',
+      reflections: [],
+      findings: result.findings.map((f) => ({ ...f, affectedParameter: f.parameter, category: `${f.category} — ${f.url}` })),
+      summary: { findingCount: s.total },
+    };
+    const rendered = format === 'html' ? toHtml(reportShape) : toJson(result);
+    if (opts.out) {
+      await writeFile(opts.out, rendered, 'utf8');
+      console.log(c.green(`Report written: ${opts.out} (${format === 'text' ? 'json' : format})`));
+    } else console.log(rendered);
+  }
+  console.error(c.bold(summaryLine));
+  if (s.errors.length && s.total === 0) process.exitCode = 1;
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const cmd = opts._[0] ?? (opts.url ? 'autoscan' : 'help');
+  const c = createPalette({ enabled: opts['no-color'] ? false : undefined });
+
+  switch (cmd) {
+    case 'help': case '--help': case '-h':
+      console.log(c.bold(c.cyan('🕶️  xss.js')) + '\n' + HELP); return;
+
+    case 'autoscan': case 'scan-url':
+      return runAutoscan(opts, c);
+
+    case 'categories': {
+      if (opts.json) return printJson(CATEGORIES);
+      for (const cat of CATEGORIES) {
+        console.log(`${c.bold(c.cyan(cat.id.padEnd(16)))} ${cat.name}`);
+        console.log(`  ${c.gray(cat.flow)}`);
+      }
+      return;
+    }
+    case 'category': {
+      const cat = getCategory(requireValue(opts._[1], 'category id', 'Try: node xss.js categories'));
+      if (!cat) throw new ToolkitError(`Unknown category: ${opts._[1]}`, 'E_USAGE', 'Try: node xss.js categories');
+      if (opts.json) return printJson(cat);
+      console.log(c.bold(c.cyan(`${cat.name} (${cat.id})`)));
+      console.log(`Flow: ${cat.flow}\nEntry points: ${cat.entryPoints.join(', ')}\nContexts: ${cat.contexts.join(', ')}`);
+      console.log(`${c.green('Safe test:')} ${cat.safeTest}`);
+      console.log(`${c.yellow('Evidence required:')} ${cat.evidenceRequired}`);
+      console.log(`${c.red('False positives:')} ${cat.falsePositives.join(' · ')}`);
+      console.log(`${c.blue('Remediation:')} ${cat.remediation}`);
+      return;
+    }
+    case 'marker': {
+      const marker = generateMarker(opts.prefix ?? 'HEMKEL_XSS');
+      const out = { marker, inertPolyglot: inertPolyglot(marker), templateProbe: templateProbe(marker) };
+      if (opts.json) return printJson(out);
+      console.log(`${c.bold('marker:')}        ${c.green(marker)}`);
+      if (opts.polyglot) {
+        console.log(`${c.bold('inert polyglot:')} ${out.inertPolyglot}`);
+        console.log(`${c.bold('template probe:')} ${out.templateProbe}`);
+        console.log(c.gray('Inert: punctuation only, no tag/handler/script/scheme — measures parsing & encoding, cannot execute.'));
+      }
+      return;
+    }
+    case 'url': {
+      const result = analyzeUrl(requireValue(opts.url, '--url <url>'));
+      if (opts.json) return printJson(result);
+      console.log(c.bold(result.href));
+      for (const seg of result.pathSegments) console.log(`  ${c.cyan('path')}     [${seg.index}] ${seg.value}`);
+      for (const p of [...result.query, ...result.fragmentParams]) {
+        console.log(`  ${c.cyan(p.source.padEnd(8))} ${p.name} = ${p.value} ${c.gray(p.encoding.layers.join(', ') || '')}`);
+      }
+      result.testPlan.forEach((t) => console.log(c.gray(`  · ${t}`)));
+      return;
+    }
+    case 'headers': {
+      const text = opts.text ?? await readOptFile(opts);
+      const result = analyzeHeaders(text);
+      if (opts.json) return printJson(result);
+      for (const h of result) {
+        console.log(`${h.interesting ? c.yellow('★') : ' '} ${c.bold(h.name)}: ${h.value}`);
+        if (h.note) console.log(c.gray(`    ${h.note}`));
+      }
+      return;
+    }
+    case 'inputs': {
+      const result = inventoryHtml(await readOptFile(opts));
+      if (opts.json) return printJson(result);
+      console.log(c.bold(`Forms: ${result.summary.formCount} · Fields: ${result.summary.fieldCount} · Hidden: ${result.summary.hiddenInputCount} · Inline handlers: ${result.summary.inlineHandlerCount}`));
+      for (const f of result.fields) {
+        const tag = f.type === 'hidden' ? c.yellow('hidden') : c.cyan(f.type);
+        console.log(`  [${tag}] ${f.element} name=${f.name}${f.value !== undefined ? ` value=${f.value}` : ''}`);
+      }
+      console.log(c.gray(result.summary.note));
+      return;
+    }
+    case 'scan': {
+      const result = scanDom(await readOptFile(opts));
+      if (opts.json) return printJson(result);
+      const show = (label, hits, color) => {
+        console.log(c.bold(`${label} (${hits.length})`));
+        hits.forEach((h) => console.log(`  ${color(h.name)} ${c.gray(`line ${h.line}:`)} ${h.code}`));
+      };
+      show('Sinks', result.sinks, c.red); show('Sources', result.sources, c.yellow);
+      show('Sanitizer signals', result.sanitizers, c.green);
+      result.flowHints.forEach((h) => console.log(c.magenta(`  ⚠ flow hint (${h.type}) → ${h.sink}: ${h.code}`)));
+      result.warnings.forEach((w) => console.log(c.yellow(`  ⚠ ${w}`)));
+      console.log(c.bold(result.verdict));
+      return;
+    }
+    case 'context': {
+      const html = await readOptFile(opts);
+      const marker = requireValue(opts.marker, '--marker <MARKER>');
+      const result = detectContexts(html, marker);
+      if (opts.json) return printJson(result);
+      if (!result.length) console.log(c.yellow(`Marker ${marker} not found in file.`));
+      for (const r of result) {
+        console.log(`${severityColor(c, r.risk === 'info' ? 'info' : 'medium')(r.context)} ${c.gray(`@${r.index}`)} — ${r.note}`);
+        console.log(c.gray(`  ${r.snippet}`));
+      }
+      return;
+    }
+    case 'encoding': {
+      const input = requireValue(opts.input, '--input "..."');
+      const result = { input: describeEncoding(input) };
+      if (opts.output !== undefined) result.survival = survivalMatrix(input, opts.output);
+      if (opts.json) return printJson(result);
+      console.log(`${c.bold('layers:')} ${result.input.layers.join(', ') || '(none detected)'}`);
+      if (result.input.decodedOnce) console.log(`${c.bold('decoded once:')} ${result.input.decodedOnce}`);
+      if (result.survival) {
+        for (const row of result.survival.rows) {
+          const color = row.status === 'survived-raw' ? c.red : row.status.endsWith('encoded') ? c.green : c.yellow;
+          console.log(`  ${row.char.padEnd(8)} ${color(row.status)}`);
+        }
+        console.log(c.gray(result.survival.summary.interpretation));
+      }
+      return;
+    }
+    case 'blind-plan': {
+      const fields = opts.fields ? opts.fields.split(',').map((s) => s.trim()).filter(Boolean) : ['(field)'];
+      const plan = blindPlan(fields);
+      if (opts.json) return printJson(plan);
+      console.log(c.bold(c.cyan('Blind XSS plan (sends nothing externally)')));
+      console.log(plan.concept); console.log(c.gray(plan.reference));
+      plan.rules.forEach((r) => console.log(`  · ${r}`));
+      plan.markers.forEach((m) => console.log(`  ${c.bold(m.field)} → ${c.green(m.marker)}`));
+      return;
+    }
+    case 'collector': {
+      const port = Number(opts.port ?? 8787);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new ToolkitError(`Invalid port: ${opts.port}`, 'E_USAGE');
+      const collector = createLocalCollector({
+        onHit: (hit) => console.log(`${c.green('HIT')} ${hit.at} marker=${hit.marker} origin=${hit.origin}`),
+      });
+      const addr = await collector.listen(port);
+      console.log(c.bold(`Local blind-XSS lab collector on http://127.0.0.1:${addr.port} (loopback only)`));
+      console.log(c.gray('Simulate: curl "http://127.0.0.1:' + addr.port + '/hit?marker=DEMO&origin=http://localhost/admin" · list: /hits · Ctrl+C to stop'));
+      await new Promise(() => {}); // run until interrupted
+      return;
+    }
+    case 'analyze': case 'report': {
+      const html = opts.file ? await readOptFile(opts, 'file') : '';
+      const js = opts.js ? await readOptFile(opts, 'js') : '';
+      const headers = opts.headers ? await readOptFile(opts, 'headers') : null;
+      if (!html && !js && !opts.url) throw new ToolkitError('Nothing to analyze: pass --file, --js, and/or --url', 'E_USAGE', 'See: node xss.js help');
+      const analysis = analyze({ html, js, url: opts.url ?? null, headers, marker: opts.marker ?? null });
+      if (opts.injections) {
+        analysis.injections = analyzeInjections({ text: [html, js].filter(Boolean).join('\n'), url: opts.url ?? null, headers, marker: opts.marker ?? null });
+      }
+      const format = opts.format ?? (opts.json ? 'json' : 'text');
+      if (!['text', 'json', 'html'].includes(format)) throw new ToolkitError(`Unknown --format ${format} (text|json|html)`, 'E_USAGE');
+      const rendered = format === 'json' ? toJson(analysis) : format === 'html' ? toHtml(analysis) : null;
+      if (opts.out) {
+        await writeFile(opts.out, rendered ?? toJson(analysis), 'utf8');
+        console.log(c.green(`Report written: ${opts.out} (${format === 'text' ? 'json' : format})`));
+        console.log(`Findings: ${analysis.summary.findingCount} · confirmed XSS: 0 (static analysis never confirms)`);
+        return;
+      }
+      if (rendered && !opts.out) { console.log(rendered); return; }
+      console.log(c.bold(c.cyan('xss.js analysis')) + c.gray(` — ${analysis.generatedAt}`));
+      console.log(`Findings: ${analysis.summary.findingCount} · observed=${analysis.summary.byStatus.observed} candidate=${analysis.summary.byStatus.candidate} needs-execution-proof=${analysis.summary.byStatus['needs-execution-proof']} · confirmed XSS: ${c.green('0 (static analysis never confirms)')}`);
+      for (const f of analysis.findings) {
+        const color = f.status === 'needs-execution-proof' ? c.yellow : f.status === 'candidate' ? c.magenta : c.gray;
+        console.log(`\n${color(`[${f.status}]`)} ${c.bold(f.title)} ${c.gray(`(${f.category})`)}`);
+        if (f.detail) console.log(`  ${f.detail}`);
+        if (f.evidence) console.log(c.gray(`  evidence: ${f.evidence}`));
+        if (f.next) console.log(c.blue(`  next: ${f.next}`));
+      }
+      console.log(`\n${c.gray(analysis.evidenceRule)}`);
+      if (analysis.injections) {
+        const s = analysis.injections.summary;
+        console.log(c.bold(c.cyan(`\nWeb Injection modules (${s.moduleCount})`)) +
+          ` — findings=${s.findingCount} confirmed=${s.byStatus.confirmed} potential=${s.byStatus.potential} informational=${s.byStatus.informational}`);
+        printInjectionFindings(c, analysis.injections.findings.filter((f) => f.status !== 'informational'));
+      }
+      return;
+    }
+    case 'injection': {
+      const id = opts._[1];
+      if (!id) {
+        if (opts.json) return printJson(INJECTION_MODULES.map((m) => m.meta));
+        for (const m of INJECTION_MODULES) {
+          console.log(`${c.bold(c.cyan(m.meta.id.padEnd(24)))} ${m.meta.name} ${c.gray(`${m.meta.cwe} · ${m.meta.severity}`)}`);
+        }
+        return;
+      }
+      const mod = getInjectionModule(id);
+      if (!mod) throw new ToolkitError(`Unknown injection module: ${id}`, 'E_USAGE', 'Try: node xss.js injection');
+      const input = await injectionInput(opts);
+      if (!input.text && !input.url && !input.headers) {
+        const out = { ...mod.meta, marker: mod.marker(), labValidation: mod.validateLab() };
+        if (opts.json) return printJson(out);
+        console.log(c.bold(c.cyan(`${mod.meta.name} (${mod.meta.id})`)) + c.gray(` ${mod.meta.cwe} · severity=${mod.meta.severity}`));
+        console.log(mod.meta.description);
+        console.log(`${c.bold('contexts:')} ${mod.meta.contexts.join(', ')}\n${c.bold('sources:')} ${mod.meta.sources.join(', ')}\n${c.bold('sinks:')} ${mod.meta.sinks.join(', ')}\n${c.bold('sanitizers:')} ${mod.meta.sanitizers.join(', ') || '(none)'}`);
+        console.log(`${c.green('inert probe:')} ${out.marker.probe}`);
+        console.log(`${c.blue('fix:')} ${mod.meta.remediation}`);
+        console.log(c.gray(`lab validation: ${out.labValidation.ok ? 'PASS' : 'FAIL'} — ${out.labValidation.expectation}`));
+        return;
+      }
+      const result = mod.analyze(input);
+      if (opts.json) return printJson(result);
+      console.log(c.bold(c.cyan(`${result.name} (${result.module})`)) +
+        ` — confirmed=${result.statusSummary.confirmed} potential=${result.statusSummary.potential} informational=${result.statusSummary.informational}`);
+      printInjectionFindings(c, result.findings);
+      return;
+    }
+    case 'inject-scan': {
+      const input = await injectionInput(opts);
+      if (!input.text && !input.url && !input.headers) throw new ToolkitError('Nothing to scan: pass --file, --js, --url, and/or --headers', 'E_USAGE', 'See: node xss.js help');
+      const result = analyzeInjections(input);
+      const format = opts.format ?? (opts.json ? 'json' : 'text');
+      if (!['text', 'json', 'html'].includes(format)) throw new ToolkitError(`Unknown --format ${format} (text|json|html)`, 'E_USAGE');
+      const reportShape = { ...result, evidenceRule: result.scope, reflections: [], summary: { ...result.summary, findingCount: result.summary.findingCount } };
+      const rendered = format === 'json' ? toJson(result) : format === 'html' ? toHtml(reportShape) : null;
+      if (opts.out) {
+        await writeFile(opts.out, rendered ?? toJson(result), 'utf8');
+        console.log(c.green(`Report written: ${opts.out} (${format === 'text' ? 'json' : format})`));
+        console.log(`Modules: ${result.summary.moduleCount} · findings=${result.summary.findingCount} confirmed=${result.summary.byStatus.confirmed} potential=${result.summary.byStatus.potential} informational=${result.summary.byStatus.informational}`);
+        return;
+      }
+      if (rendered) { console.log(rendered); return; }
+      console.log(c.bold(c.cyan('Web Injection scan')) + c.gray(` — ${result.generatedAt}`));
+      console.log(`Modules: ${result.summary.moduleCount} · findings=${result.summary.findingCount} · ${c.red(`confirmed=${result.summary.byStatus.confirmed}`)} ${c.yellow(`potential=${result.summary.byStatus.potential}`)} ${c.gray(`informational=${result.summary.byStatus.informational}`)}`);
+      const engines = result.engines.filter((e) => e.confidence !== 'none');
+      if (engines.length) console.log(`Template engines: ${engines.map((e) => `${e.engine} (${e.confidence})`).join(', ')}`);
+      printInjectionFindings(c, result.findings);
+      console.log(`\n${c.gray(result.scope)}`);
+      return;
+    }
+    case 'engines': {
+      const text = opts.text ?? (opts.file ? await readOptFile(opts) : '');
+      const out = { fingerprints: text ? fingerprintEngines(text) : [], probes: opts.probes || !text ? inertEngineProbes() : null };
+      if (opts.json) return printJson(out);
+      for (const e of out.fingerprints) {
+        const color = e.confidence === 'high' ? c.green : e.confidence === 'medium' ? c.yellow : c.gray;
+        console.log(`${c.bold(e.engine.padEnd(12))} ${color(e.confidence.padEnd(6))} ${c.gray(e.signals.join('; ') || 'no signals')}`);
+      }
+      if (out.probes) {
+        console.log(c.bold('\nInert delimiter probes') + c.gray(` (marker ${out.probes.marker})`));
+        out.probes.probes.forEach((p) => console.log(`  ${p.engine.padEnd(12)} ${p.probe}`));
+        console.log(c.gray(out.probes.note));
+      }
+      return;
+    }
+    case 'lab-validate': {
+      const result = validateAllLabs();
+      if (opts.json) return printJson(result);
+      for (const r of result.results) {
+        console.log(`${r.ok ? c.green('PASS') : c.red('FAIL')} ${r.module.padEnd(24)} ${c.gray(r.expectation)}`);
+      }
+      console.log(c.bold(`\n${result.passed}/${result.total} injection detectors validated on local-lab samples`));
+      console.log(c.gray(result.note));
+      if (!result.ok) process.exitCode = 1;
+      return;
+    }
+    default:
+      throw new ToolkitError(`Unknown command: ${cmd}`, 'E_USAGE', 'See: node xss.js help');
+  }
+}
+
+main().catch((err) => {
+  const c = createPalette();
+  if (err instanceof ToolkitError) {
+    console.error(`${c.red('error')} [${err.code}] ${err.message}`);
+    if (err.hint) console.error(c.gray(err.hint));
+    process.exitCode = 2;
+  } else {
+    console.error(`${c.red('error')} ${err?.message ?? err}`);
+    process.exitCode = 1;
+  }
+});

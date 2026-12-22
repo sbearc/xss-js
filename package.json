@@ -1,0 +1,21 @@
+{
+  "bin": {
+    "xss": "./xss.js"
+  },
+  "description": "Modular, inert-by-default Web Injection Research Toolkit (XSS + 16 injection categories) for local labs and authorized testing",
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "name": "xss-js-toolkit",
+  "scripts": {
+    "demo": "node xss.js --url https://example.com",
+    "start": "node xss.js help",
+    "test": "node --test"
+  },
+  "type": "module",
+  "version": "2.3.0",
+  "optionalDependencies": {
+    "playwright-core": "^1.66.1"
+  }
+}

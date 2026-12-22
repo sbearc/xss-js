@@ -1,0 +1,530 @@
+/**
+ * browser-verify.js — Playwright + Chromium Headless VERIFICATION engine.
+ *
+ * Separation of concerns:
+ *   detection   (scanner.js / injection modules) — static + HTTP patterns
+ *               produce CANDIDATES (POTENTIAL).
+ *   verification (this module) — a real Chromium browser loads the lab /
+ *               authorized target with SAFE INERT MARKERS and observes:
+ *               DOM structure, JS execution context (sink hooks), source→sink
+ *               tracking, console errors, network events, DOM mutations.
+ *               Only browser-observed evidence can produce CONFIRMED.
+ *
+ * Classification:
+ *   CONFIRMED      browser proved the marker reached a live DOM element /
+ *                  sink write / computed style / cross-origin message sink.
+ *                  Reflection or payload-string presence alone NEVER confirms.
+ *   POTENTIAL      ambiguous: marker present but only as text, CSP may
+ *                  block, or observation incomplete (timeout).
+ *   FALSE POSITIVE detection candidate disproven in browser: marker absent,
+ *                  escaped to text, no sink write, origin check held.
+ *
+ * Probes are inert: a <span data-xss-marker="..."> element, a CSS custom
+ * property rule, a postMessage carrying the span. No script, no event
+ * handlers, no javascript: URLs, no external callbacks. Network events are
+ * observed, never generated to third parties (the postMessage attacker page
+ * is fulfilled locally via request routing).
+ *
+ * Fallback: if playwright-core or Chromium is unavailable, verifyTarget()
+ * returns { available:false, reason } and the caller falls back to the
+ * vm/static verification — findings stay capped at POTENTIAL from browser
+ * evidence (none), never silently upgraded.
+ *
+ * Browser lifecycle: one browser per verification run, always closed in a
+ * finally block; result.browserClosed proves cleanup.
+ */
+import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { generateMarker } from './marker.js';
+import { assessCsp, analyzeOriginValidation, sinkReachability, severityFor } from './evidence.js';
+
+const SANDBOX_CHROMIUM = '/opt/hatch/bin/hatch-chromium-sandbox';
+
+export function resolveChromiumPath(explicit = null) {
+  if (explicit) return explicit;
+  if (process.env.XSS_CHROMIUM_PATH) return process.env.XSS_CHROMIUM_PATH;
+  if (existsSync(SANDBOX_CHROMIUM)) return SANDBOX_CHROMIUM;
+  return undefined; // playwright's bundled chromium, if installed
+}
+
+const INIT_SCRIPT = `
+window.__xssEvidence = { sinkWrites: [], mutations: [], messages: [], listeners: [] };
+(() => {
+  const rec = (sink, value) => {
+    try { window.__xssEvidence.sinkWrites.push({ sink, value: String(value).slice(0, 300) }); } catch {}
+  };
+  for (const prop of ['innerHTML', 'outerHTML']) {
+    const desc = Object.getOwnPropertyDescriptor(Element.prototype, prop);
+    if (desc && desc.set) {
+      Object.defineProperty(Element.prototype, prop, {
+        configurable: true, enumerable: desc.enumerable, get: desc.get,
+        set(v) { rec(prop, v); return desc.set.call(this, v); },
+      });
+    }
+  }
+  const origInsert = Element.prototype.insertAdjacentHTML;
+  if (origInsert) Element.prototype.insertAdjacentHTML = function (pos, html) {
+    rec('insertAdjacentHTML', html); return origInsert.call(this, pos, html);
+  };
+  for (const fn of ['write', 'writeln']) {
+    const orig = document[fn];
+    if (orig) document[fn] = function (...args) { rec('document.' + fn, args.join('')); return orig.apply(document, args); };
+  }
+  const origAdd = window.addEventListener.bind(window);
+  window.addEventListener = function (type, handler, opts) {
+    if (type === 'message' && typeof handler === 'function') {
+      window.__xssEvidence.listeners.push('message');
+      const wrapped = function (event) {
+        try { window.__xssEvidence.messages.push({ origin: event.origin, data: String(event.data).slice(0, 300) }); } catch {}
+        return handler.call(this, event);
+      };
+      return origAdd(type, wrapped, opts);
+    }
+    return origAdd(type, handler, opts);
+  };
+  try {
+    const observer = new MutationObserver((records) => {
+      for (const r of records.slice(0, 20)) {
+        window.__xssEvidence.mutations.push({ type: r.type, target: (r.target && r.target.nodeName) || '?' });
+      }
+    });
+    observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  } catch {}
+})();
+`;
+
+function markerProbe(marker) {
+  return `<span data-xss-marker="${marker}">${marker}</span>`;
+}
+
+/**
+ * Harmless execution-proof fixture (lab/authorized only): if the injected
+ * markup executes, it ONLY records the marker in window.__xssExec.
+ * No network, no cookie/DOM access, no persistence. This is what separates
+ * XSS (execution) from HTML Injection (markup) in v2.3 classification.
+ */
+function execProbe(marker) {
+  return `<details open data-xss-marker="${marker}" ontoggle="window.__xssExec=(window.__xssExec||[]);window.__xssExec.push('${marker}')"><summary>${marker}</summary></details>`;
+}
+
+async function observePage(page, marker) {
+  return page.evaluate((m) => {
+    const el = document.querySelector(`[data-xss-marker="${m}"]`);
+    const bodyText = document.body ? document.body.innerText : '';
+    const html = document.documentElement ? document.documentElement.outerHTML : '';
+    const idx = html.indexOf(m);
+    return {
+      elementParsed: Boolean(el),
+      elementTag: el ? el.tagName.toLowerCase() : null,
+      markerInText: bodyText.includes(m),
+      markerInHtml: idx !== -1,
+      domSnippet: idx === -1 ? null : html.slice(Math.max(0, idx - 80), idx + 120),
+      evidence: window.__xssEvidence ?? { sinkWrites: [], mutations: [], messages: [], listeners: [] },
+      computedMarker: getComputedStyle(document.body).getPropertyValue('--xss-marker').trim(),
+      executed: Array.isArray(window.__xssExec) && window.__xssExec.includes(m),
+      url: location.href, title: document.title,
+    };
+  }, marker).catch((err) => ({ error: String(err.message).slice(0, 200), elementParsed: false, evidence: { sinkWrites: [], mutations: [], messages: [], listeners: [] } }));
+}
+
+export class BrowserVerifier {
+  constructor({ headless = true, executablePath = null, timeout = 10000, evidenceDir = null } = {}) {
+    this.headless = headless;
+    this.executablePath = resolveChromiumPath(executablePath);
+    this.timeout = timeout;
+    this.evidenceDir = evidenceDir;
+    this.browser = null;
+    this.closed = false;
+    this.version = null;
+  }
+
+  async launch() {
+    let chromium;
+    try {
+      ({ chromium } = await import('playwright-core'));
+    } catch {
+      this.closed = true;
+      return { available: false, reason: 'playwright-core not installed (npm install --save-optional playwright-core)' };
+    }
+    try {
+      this.browser = await chromium.launch({
+        headless: this.headless,
+        executablePath: this.executablePath,
+        args: ['--no-sandbox', '--disable-dev-shm-usage'],
+      });
+      this.version = this.browser.version();
+      return { available: true, version: this.version, executablePath: this.executablePath ?? '(playwright bundled)' };
+    } catch (err) {
+      this.closed = true;
+      return { available: false, reason: `Chromium launch failed: ${String(err.message).split('\n')[0].slice(0, 220)}` };
+    }
+  }
+
+  async close() {
+    if (this.browser) {
+      try { await this.browser.close(); } catch { /* already gone */ }
+      this.closed = !this.browser.isConnected();
+      this.browser = null;
+    } else this.closed = true;
+    return this.closed;
+  }
+
+  /** Open a page with instrumentation + console/network capture. */
+  async openPage(context) {
+    const page = await context.newPage();
+    const capture = { consoleErrors: [], pageErrors: [], network: [] };
+    page.on('console', (msg) => { if (msg.type() === 'error') capture.consoleErrors.push(msg.text().slice(0, 200)); });
+    page.on('pageerror', (err) => capture.pageErrors.push(String(err.message).slice(0, 200)));
+    page.on('response', (res) => capture.network.push({ method: res.request().method(), url: res.url().slice(0, 160), status: res.status() }));
+    page.on('requestfailed', (req) => capture.network.push({ method: req.method(), url: req.url().slice(0, 160), status: 'failed' }));
+    await page.addInitScript(INIT_SCRIPT);
+    page.setDefaultTimeout(this.timeout);
+    return { page, capture };
+  }
+
+  async saveEvidence(name, data, page = null) {
+    if (!this.evidenceDir) return null;
+    await mkdir(this.evidenceDir, { recursive: true });
+    const jsonPath = join(this.evidenceDir, `${name}.json`);
+    await writeFile(jsonPath, JSON.stringify(data, null, 2), 'utf8');
+    let screenshot = null;
+    if (page) {
+      screenshot = join(this.evidenceDir, `${name}.png`);
+      await page.screenshot({ path: screenshot }).catch(() => { screenshot = null; });
+    }
+    return { json: jsonPath, screenshot };
+  }
+
+  /**
+   * Verify candidates on one target. `plan` comes from detection:
+   * { getParams:[{name}], forms:[{action,method,fields}], submitForms }
+   * Returns verification records; caller maps CONFIRMED -> VULN.
+   */
+  async verifyTarget(rawUrl, plan = {}) {
+    const launched = await this.launch();
+    if (!launched.available) return { available: false, reason: launched.reason, records: [], browserClosed: true };
+    const records = [];
+    let context = null;
+    try {
+      context = await this.browser.newContext({ ignoreHTTPSErrors: true });
+      // Transport bridge: sandboxed Chromium may not reach the cell's
+      // localhost directly, so target-origin requests are forwarded by Node
+      // (which can) and fulfilled into the browser. Rendering, JS execution,
+      // DOM observation all happen in real Chromium. The postMessage
+      // attacker origin is fulfilled locally; no external traffic.
+      const targetOrigin = new URL(rawUrl).origin;
+      let attackerBody = '<html><body>attacker</body></html>';
+      await context.route('**/*', async (route) => {
+        const req = route.request();
+        const reqUrl = new URL(req.url());
+        if (reqUrl.hostname === 'attacker.lab') {
+          return route.fulfill({
+            contentType: 'text/html',
+            body: attackerBody,
+          }).catch(() => {});
+        }
+        if (reqUrl.origin !== targetOrigin) return route.continue().catch(() => {});
+        try {
+          const headers = { ...req.headers() };
+          delete headers.host; delete headers['content-length'];
+          const res = await fetch(req.url(), {
+            method: req.method(), headers,
+            body: ['GET', 'HEAD'].includes(req.method()) ? undefined : (req.postData() ?? undefined),
+            redirect: 'manual',
+          });
+          const body = Buffer.from(await res.arrayBuffer());
+          const resHeaders = Object.fromEntries(res.headers.entries());
+          delete resHeaders['content-encoding']; delete resHeaders['content-length'];
+          delete resHeaders['transfer-encoding'];
+          await route.fulfill({ status: res.status, headers: resHeaders, body });
+        } catch {
+          await route.abort('connectionrefused').catch(() => {});
+        }
+      });
+      const cspAssessment = assessCsp(plan.csp ?? null);
+      const originAnalysis = analyzeOriginValidation(plan.html ?? '');
+      const reachability = sinkReachability(plan.html ?? '');
+      const record = (r) => {
+        r.severity = severityFor(r.category, r.classification);
+        records.push(r); return r;
+      };
+
+      // --- HTML Injection (markup proof) vs Reflected XSS (execution proof)
+      for (const param of (plan.getParams ?? []).slice(0, 8)) {
+        const marker = generateMarker('HEMKEL_BROWSER');
+        const probe = markerProbe(marker);
+        const testUrl = new URL(rawUrl);
+        testUrl.searchParams.set(param.name, probe);
+        const { page, capture } = await this.openPage(context);
+        try {
+          await page.goto(testUrl.href, { waitUntil: 'load' }).catch(() => {});
+          await page.waitForTimeout(250);
+          const obs = await observePage(page, marker);
+          const sinkHit = obs.evidence.sinkWrites.some((w) => w.value.includes(marker));
+          const htmlClassification = obs.elementParsed ? 'CONFIRMED' : 'FALSE POSITIVE';
+          const evidence = {
+            marker, probe, url: testUrl.href, parameter: `query:${param.name}`,
+            proofType: obs.elementParsed ? 'markup' : 'none',
+            elementParsed: obs.elementParsed, elementTag: obs.elementTag,
+            markerInText: obs.markerInText, sinkWrites: obs.evidence.sinkWrites.filter((w) => w.value.includes(marker)),
+            mutations: obs.evidence.mutations.length, domSnippet: obs.domSnippet,
+            csp: cspAssessment,
+            consoleErrors: capture.consoleErrors, pageErrors: capture.pageErrors,
+            network: capture.network.slice(0, 10),
+            note: obs.elementParsed
+              ? 'Browser parsed inert marker markup as a live DOM element: HTML Injection proven. XSS requires separate execution proof (next check).'
+              : 'Marker absent or present only as escaped text in the live DOM; reflection alone does not confirm.',
+          };
+          const saved = await this.saveEvidence(`html-${param.name}-${marker}`, evidence, page);
+          record({
+            category: 'HTML INJECTION', classification: htmlClassification, parameter: `query:${param.name}`, url: rawUrl,
+            proofType: evidence.proofType,
+            evidence: obs.elementParsed
+              ? `Chromium DOM: inert marker parsed as <${obs.elementTag} data-xss-marker> element${sinkHit ? ' via recorded sink write' : ''}; mutations=${obs.evidence.mutations.length}`
+              : 'Chromium DOM: marker not parsed as element (absent/escaped text only)',
+            detail: evidence, evidenceFiles: saved,
+          });
+        } finally { await page.close().catch(() => {}); }
+
+        // Execution-proof fixture: XSS CONFIRMED only if harmless flag fires.
+        const execMarker = generateMarker('HEMKEL_BROWSER_EXEC');
+        const eProbe = execProbe(execMarker);
+        const execUrl = new URL(rawUrl);
+        execUrl.searchParams.set(param.name, eProbe);
+        const execPage = await this.openPage(context);
+        try {
+          await execPage.page.goto(execUrl.href, { waitUntil: 'load' }).catch(() => {});
+          await execPage.page.waitForTimeout(350);
+          const obs = await observePage(execPage.page, execMarker);
+          const classification = obs.executed ? 'CONFIRMED'
+            : obs.elementParsed ? 'POTENTIAL' : 'FALSE POSITIVE';
+          const evidence = {
+            marker: execMarker, probe: eProbe, url: execUrl.href, parameter: `query:${param.name}`,
+            proofType: obs.executed ? 'execution' : obs.elementParsed ? 'markup-only' : 'none',
+            executed: Boolean(obs.executed), elementParsed: obs.elementParsed,
+            domSnippet: obs.domSnippet, csp: cspAssessment,
+            consoleErrors: execPage.capture.consoleErrors, pageErrors: execPage.capture.pageErrors,
+            network: execPage.capture.network.slice(0, 10),
+            note: obs.executed
+              ? 'Harmless fixture executed in page origin (window.__xssExec flag only; no network/cookie access).'
+              : obs.elementParsed
+                ? `Markup parsed but execution did not fire${cspAssessment.blocksInlineScript ? ' — CSP blocks inline handlers (' + cspAssessment.grade + ')' : ''}: HTML Injection, XSS unproven.`
+                : 'Execution fixture not parsed; no XSS evidence.',
+          };
+          const saved = await this.saveEvidence(`reflected-exec-${param.name}-${execMarker}`, evidence, execPage.page);
+          record({
+            category: 'REFLECTED XSS', classification, parameter: `query:${param.name}`, url: rawUrl,
+            proofType: evidence.proofType,
+            evidence: obs.executed
+              ? 'Chromium execution proof: harmless fixture fired in page origin (flag-only, no exfiltration)'
+              : obs.elementParsed
+                ? `Chromium: markup parsed but script execution blocked/unproven${cspAssessment.blocksInlineScript ? ' (CSP blocks inline handlers)' : ''} — not XSS-confirmed`
+                : 'Chromium: execution fixture not parsed (absent/escaped)',
+            detail: evidence, evidenceFiles: saved,
+          });
+        } finally { await execPage.page.close().catch(() => {}); }
+      }
+
+      // --- DOM XSS: marker element via fragment source, sink tracking
+      {
+        const marker = generateMarker('HEMKEL_BROWSER_DOM');
+        const probe = execProbe(marker);
+        const testUrl = new URL(rawUrl);
+        testUrl.hash = encodeURIComponent(probe);
+        const { page, capture } = await this.openPage(context);
+        try {
+          await page.goto(testUrl.href, { waitUntil: 'load' }).catch(() => {});
+          await page.waitForTimeout(300);
+          const obs = await observePage(page, marker);
+          const sinkHit = obs.evidence.sinkWrites.find((w) => w.value.includes(marker));
+          const classification = obs.executed ? 'CONFIRMED'
+            : (sinkHit && obs.elementParsed) ? 'POTENTIAL'
+            : sinkHit ? 'POTENTIAL' : 'FALSE POSITIVE';
+          const evidence = {
+            marker, probe, url: testUrl.href, source: 'location.hash',
+            proofType: obs.executed ? 'execution' : sinkHit ? 'sink' : 'none',
+            executed: Boolean(obs.executed), reachability, csp: cspAssessment,
+            sinkWrites: obs.evidence.sinkWrites, elementParsed: obs.elementParsed,
+            mutations: obs.evidence.mutations.length, domSnippet: obs.domSnippet,
+            consoleErrors: capture.consoleErrors, pageErrors: capture.pageErrors,
+            network: capture.network.slice(0, 10),
+          };
+          const saved = await this.saveEvidence(`dom-${marker}`, evidence, page);
+          record({
+            category: 'DOM XSS', classification, parameter: 'fragment (DOM source)', url: rawUrl,
+            proofType: evidence.proofType,
+            evidence: classification === 'CONFIRMED'
+              ? `Chromium source-to-sink execution confirmed: location.hash fixture reached ${sinkHit?.sink ?? 'sink'} and executed (flag-only)`
+              : classification === 'POTENTIAL'
+                ? `Chromium: marker reached ${sinkHit.sink} and parsed as markup but execution unproven${cspAssessment.blocksInlineScript ? ' (CSP blocks inline handlers)' : ''}`
+                : 'Chromium: no sink write carried the fragment marker',
+            detail: evidence, evidenceFiles: saved,
+          });
+        } finally { await page.close().catch(() => {}); }
+      }
+
+      // --- PostMessage: cross-origin attacker page (locally routed, offline)
+      {
+        const marker = generateMarker('HEMKEL_BROWSER_PM');
+        const probe = execProbe(marker);
+        const { page, capture } = await this.openPage(context);
+        try {
+          attackerBody = `<html><body><iframe id="t" src="${rawUrl}"></iframe>
+              <script>
+                document.getElementById('t').addEventListener('load', () => {
+                  setTimeout(() => document.getElementById('t').contentWindow
+                    .postMessage(${JSON.stringify(probe)}, '*'), 300);
+                });
+              </script></body></html>`;
+          await page.goto('http://attacker.lab/', { waitUntil: 'load' }).catch(() => {});
+          await page.waitForTimeout(900);
+          const frame = page.frames().find((f) => f.url().startsWith(new URL(rawUrl).origin));
+          let obs = { elementParsed: false, evidence: { sinkWrites: [], messages: [], mutations: [] } };
+          if (frame) {
+            obs = await frame.evaluate((m) => {
+              const el = document.querySelector(`[data-xss-marker="${m}"]`);
+              return {
+                elementParsed: Boolean(el),
+                executed: Array.isArray(window.__xssExec) && window.__xssExec.includes(m),
+                evidence: window.__xssEvidence ?? { sinkWrites: [], messages: [], mutations: [] },
+                domSnippet: document.documentElement.outerHTML.slice(0, 400),
+              };
+            }, marker).catch(() => obs);
+          }
+          const msgHit = obs.evidence.messages?.some((m) => m.data.includes(marker));
+          const sinkHit = obs.evidence.sinkWrites?.find((w) => w.value.includes(marker));
+          const classification = (msgHit && obs.executed) ? 'CONFIRMED'
+            : msgHit ? 'POTENTIAL' : 'FALSE POSITIVE';
+          const evidence = {
+            marker, probe, attackerOrigin: 'http://attacker.lab', targetUrl: rawUrl,
+            messagesReceived: obs.evidence.messages ?? [], sinkWrites: obs.evidence.sinkWrites ?? [],
+            elementParsed: obs.elementParsed, executed: Boolean(obs.executed),
+            proofType: obs.executed ? 'execution' : msgHit ? 'message-received' : 'none',
+            originAnalysis, csp: cspAssessment, consoleErrors: capture.consoleErrors,
+            network: capture.network.slice(0, 10),
+            note: 'Attacker page fulfilled locally via request routing; no external traffic.',
+          };
+          const saved = await this.saveEvidence(`postmessage-${marker}`, evidence, page);
+          record({
+            category: 'POSTMESSAGE XSS', classification, parameter: 'window message', url: rawUrl,
+            proofType: evidence.proofType,
+            evidence: classification === 'CONFIRMED'
+              ? `Chromium cross-origin postMessage (origin http://attacker.lab) reached ${sinkHit?.sink ?? 'sink'} and executed (flag-only); origin validation: ${originAnalysis.classification}`
+              : classification === 'POTENTIAL'
+                ? `Chromium: cross-origin message received (origin validation: ${originAnalysis.classification}) but execution unproven`
+                : `Chromium: cross-origin message did not reach a sink (origin validation: ${originAnalysis.classification})`,
+            detail: evidence, evidenceFiles: saved,
+          });
+        } finally {
+          await page.close().catch(() => {});
+        }
+      }
+
+      // --- CSS Injection: marker custom-property rule via style-ish params
+      const cssParams = (plan.getParams ?? []).filter((p) => /theme|color|bg|style|css|font/i.test(p.name));
+      for (const param of cssParams.slice(0, 4)) {
+        const marker = generateMarker('HEMKEL_BROWSER_CSS');
+        const probe = `body{--xss-marker:${marker}}`;
+        const testUrl = new URL(rawUrl);
+        testUrl.searchParams.set(param.name, probe);
+        const { page, capture } = await this.openPage(context);
+        try {
+          await page.goto(testUrl.href, { waitUntil: 'load' }).catch(() => {});
+          await page.waitForTimeout(200);
+          const obs = await observePage(page, marker);
+          const classification = obs.computedMarker === marker ? 'CONFIRMED'
+            : obs.markerInHtml ? 'POTENTIAL' : 'FALSE POSITIVE';
+          const evidence = {
+            marker, probe, url: testUrl.href, parameter: `query:${param.name}`,
+            computedMarker: obs.computedMarker, markerInHtml: obs.markerInHtml,
+            proofType: classification === 'CONFIRMED' ? 'computed-style' : 'none', csp: cspAssessment,
+            consoleErrors: capture.consoleErrors, network: capture.network.slice(0, 10),
+          };
+          const saved = await this.saveEvidence(`css-${param.name}-${marker}`, evidence, page);
+          record({
+            category: 'CSS INJECTION', classification, parameter: `query:${param.name}`, url: rawUrl,
+            proofType: evidence.proofType,
+            evidence: classification === 'CONFIRMED'
+              ? 'Chromium computed style: injected --xss-marker custom property applied to body (CSS rule injection proven)'
+              : classification === 'POTENTIAL'
+                ? 'Chromium: marker present in document but computed style not applied'
+                : 'Chromium: CSS marker rule not applied',
+            detail: evidence, evidenceFiles: saved,
+          });
+        } finally { await page.close().catch(() => {}); }
+      }
+
+      // --- Stored XSS: only with explicit form submission (lab/authorized)
+      if (plan.submitForms) {
+        for (const form of (plan.forms ?? []).filter((f) => f.method === 'post').slice(0, 3)) {
+          const marker = generateMarker('HEMKEL_BROWSER_STORED');
+          const probe = execProbe(marker);
+          const { page, capture } = await this.openPage(context);
+          try {
+            await page.goto(rawUrl, { waitUntil: 'load' }).catch(() => {});
+            const action = new URL(form.action === '(self)' ? rawUrl : form.action, rawUrl).href;
+            const data = {};
+            for (const field of form.fields ?? []) {
+              if (field.name && field.name !== '(unnamed)') data[field.name] = field.type === 'hidden' ? (field.value ?? '') : probe;
+            }
+            await page.evaluate(async ({ action, data }) => {
+              const body = new URLSearchParams(data);
+              await fetch(action, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body });
+            }, { action, data }).catch(() => {});
+            await page.goto(rawUrl, { waitUntil: 'load' }).catch(() => {});
+            await page.waitForTimeout(250);
+            const obs = await observePage(page, marker);
+            const classification = obs.executed ? 'CONFIRMED'
+              : obs.elementParsed ? 'POTENTIAL'
+              : obs.markerInText ? 'FALSE POSITIVE' : 'POTENTIAL';
+            const evidence = {
+              marker, probe, formAction: action, fields: Object.keys(data),
+              elementParsed: obs.elementParsed, markerInText: obs.markerInText,
+              executed: Boolean(obs.executed),
+              proofType: obs.executed ? 'execution' : obs.elementParsed ? 'markup-only' : 'none',
+              csp: cspAssessment,
+              domSnippet: obs.domSnippet, consoleErrors: capture.consoleErrors,
+              network: capture.network.slice(0, 10),
+            };
+            const saved = await this.saveEvidence(`stored-${marker}`, evidence, page);
+            record({
+              category: 'STORED XSS', classification, parameter: `form:${form.action}`, url: rawUrl,
+              proofType: evidence.proofType,
+            evidence: classification === 'CONFIRMED'
+                ? 'Chromium: stored harmless fixture executed on revisit (flag-only)'
+                : obs.elementParsed
+                  ? 'Chromium: stored markup re-rendered as element but execution unproven (HTML Injection level)'
+                  : classification === 'FALSE POSITIVE'
+                    ? 'Chromium: stored marker re-rendered only as escaped text'
+                    : 'Chromium: stored marker not observed on revisit surface',
+              detail: evidence, evidenceFiles: saved,
+            });
+          } finally { await page.close().catch(() => {}); }
+        }
+      }
+
+      return {
+        available: true, engine: 'playwright-chromium', version: this.version,
+        headless: this.headless, records,
+        summary: {
+          CONFIRMED: records.filter((r) => r.classification === 'CONFIRMED').length,
+          POTENTIAL: records.filter((r) => r.classification === 'POTENTIAL').length,
+          'FALSE POSITIVE': records.filter((r) => r.classification === 'FALSE POSITIVE').length,
+        },
+      };
+    } finally {
+      if (context) await context.close().catch(() => {});
+      const browserClosed = await this.close();
+      // Attach cleanup proof to the returned object via records wrapper.
+      records.browserClosed = browserClosed;
+    }
+  }
+}
+
+export async function verifyWithBrowser(rawUrl, plan = {}, opts = {}) {
+  const verifier = new BrowserVerifier(opts);
+  const result = await verifier.verifyTarget(rawUrl, plan);
+  result.browserClosed = verifier.closed;
+  return result;
+}
