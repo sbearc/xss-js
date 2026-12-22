@@ -262,6 +262,7 @@ export class BrowserVerifier {
 
   async saveEvidence(name, data, page = null) {
     if (!this.evidenceDir) return null;
+    name = String(name).replace(/[^a-zA-Z0-9_.-]/g, '_');
     await mkdir(this.evidenceDir, { recursive: true });
     const jsonPath = join(this.evidenceDir, `${name}.json`);
     await writeFile(jsonPath, JSON.stringify(data, null, 2), 'utf8');

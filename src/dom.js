@@ -21,7 +21,7 @@ export const SINKS = [
   { name: 'Vue v-html', pattern: /\bv-html\s*=/, severity: 'high-candidate' },
   { name: 'Angular bypassSecurityTrust*', pattern: /bypassSecurityTrust\w*\s*\(/, severity: 'high-candidate' },
   { name: 'location assignment (URL sink)', pattern: /(?:window\.)?location(?:\.href)?\s*=[^=]/, severity: 'medium-candidate' },
-  { name: 'element.src/href assignment', pattern: /\.(?:src|href)\s*=[^=]/, severity: 'medium-candidate' },
+  { name: 'element.src/href assignment', pattern: /\.(?:src|href)\s*=\s*(?!['"]https?:)/, severity: 'medium-candidate' },
   { name: 'Range.createContextualFragment', pattern: /createContextualFragment\s*\(/, severity: 'medium-candidate' },
   { name: 'DOMParser parseFromString text/html', pattern: /parseFromString\s*\([^)]*text\/html/, severity: 'medium-candidate' },
 ];
