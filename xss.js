@@ -143,7 +143,9 @@ async function githubSearchTargets(searchUrl) {
   const data = await fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&per_page=20`, { headers: { 'user-agent': 'xss.js' } }).then((r) => r.json()).catch(() => ({}));
   const urls = (data.items ?? []).map((r) => r.homepage || r.html_url).filter(Boolean);
   console.error(`github search: ${q} -> ${urls.length} targets`);
+  console.error('=== DORKING RESULTS ===');
   urls.forEach((u) => console.error(`searching target on : ${u}`));
+  console.error('=== MASS SCANNER ===');
   return urls.join(',');
 }
 async function runAutoscan(opts, c) {
