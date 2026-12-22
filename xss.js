@@ -200,7 +200,8 @@ async function runAutoscan(opts, c) {
   const s = result.summary;
   const summaryLine = `Summary: targets=${s.targets} total=${s.total} VULN=${s.VULN} POTENTIAL=${s.POTENTIAL} INFO=${s.INFO} errors=${s.errors.length}`;
   if (!opts.out && format === 'text' && !opts['no-report']) {
-    const { mkdir } = await import('node:fs/promises');
+    const { mkdir, rm } = await import('node:fs/promises');
+    await rm('reports', { recursive: true, force: true }); // new target: drop old reports
     await mkdir('reports', { recursive: true });
     const reportShape = {
       ...result, generatedAt: result.generatedAt,
