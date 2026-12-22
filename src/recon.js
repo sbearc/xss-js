@@ -59,10 +59,21 @@ export async function waybackUrls(domain, fetchImpl = fetch) {
 import { lookup } from 'node:dns/promises';
 const COMMON_SUBS = ['api', 'www', 'docs', 'app', 'dev', 'staging', 'admin', 'auth', 'ws', 'wss', 'graphql', 'cdn', 'static', 'mail', 'blog', 'support', 'status', 'beta', 'test', 'internal'];
 export async function subdomainsFromWordlist(domain) {
+  // Wildcard check: random label resolving+answering means wordlist is noise.
+  try {
+    const probe = `nx-${Math.random().toString(36).slice(2, 10)}.${domain}`;
+    await lookup(probe);
+    const res = await fetch(`https://${probe}/`, { signal: AbortSignal.timeout(4000), redirect: 'manual' });
+    if (res.status < 500) return [];
+  } catch {}
   const found = [];
   await Promise.all(COMMON_SUBS.map(async (sub) => {
     const host = `${sub}.${domain}`;
-    try { await lookup(host); found.push(host); } catch {}
+    try {
+      await lookup(host);
+      const res = await fetch(`https://${host}/`, { signal: AbortSignal.timeout(4000), redirect: 'manual' });
+      if (res.status < 500) found.push(host); // wildcard DNS alone is not a subdomain
+    } catch {}
   }));
   return found.sort();
 }
