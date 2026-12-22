@@ -884,6 +884,9 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     } else {
       progress('browser-verify', 96, 'Playwright Chromium verification (detection candidates -> CONFIRMED/POTENTIAL/FALSE POSITIVE)');
       const planParams = [...getParams];
+      for (const name of mineJs(html, rawUrl).params) {
+        if (!planParams.some((c) => c.name === name)) planParams.push({ name });
+      }
       htmlInv.forms.forEach((form, formIdx) => {
         if (form.method !== 'get') return;
         for (const field of htmlInv.fields.filter((f) => f.formIndex === formIdx)) {
