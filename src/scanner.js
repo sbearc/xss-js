@@ -1018,9 +1018,9 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
       const planForms = htmlInv.forms.map((form, formIdx) => ({
         ...form, fields: htmlInv.fields.filter((f) => f.formIndex === formIdx),
       }));
-      verification = await verifyWithBrowser(rawUrl,
+      verification = await Promise.race([verifyWithBrowser(rawUrl,
         { getParams: planParams.slice(0, 8), forms: planForms, submitForms, html, csp: cspValue, headers, collectorOrigin: blindCollector?.origin ?? null, websockets: allMined.websockets },
-        { headless, timeout, evidenceDir, executablePath: chromiumPath });
+        { headless, timeout, evidenceDir, executablePath: chromiumPath }), new Promise((r) => setTimeout(() => r({ available: false, reason: 'browser verify timeout 90s per target', records: [] }), 90000))]);
       if (!verification.available) {
         add({
           status: 'INFO', category: 'BROWSER VERIFICATION', severity: 'info', cwe: 'CWE-200',
