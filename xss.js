@@ -195,7 +195,11 @@ async function runAutoscan(opts, c) {
       if (!textMode) return;
       const color = f.status === 'VULN' ? c.red : f.status === 'POTENTIAL' ? c.yellow : c.gray;
       if (process.stdout.isTTY) process.stdout.write('\r' + ' '.repeat(104) + '\r');
-      console.log(color(formatFindingLine(f)));
+      if (f.status === 'VULN') {
+        console.log(c.red(`[${String(f.severity).toUpperCase()}] ${f.category}`));
+        console.log(c.green(`  [+] Payload    : ${f.evidence}`));
+        console.log(c.green(`  [+] Request    : ${f.url}`));
+      } else console.log(color(formatFindingLine(f)));
       if (f.pocUrl && f.status === 'VULN') console.log(c.cyan(`       PoC (click): ${f.pocUrl}`));
       if (f.status === 'VULN') console.log(c.gray(`       Confidence: ${f.classification === 'CONFIRMED' ? '10.00' : '6.40'} | Severity: ${String(f.severity).toUpperCase()}`));
       if (opts.verbose) {
