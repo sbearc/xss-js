@@ -169,8 +169,8 @@ async function runAutoscan(opts, c) {
     submitForms: !opts.passive,
     headers: authHeaders,
     crawl: !opts['no-crawl'],
-    crawlDepth: Number(opts['crawl-depth'] ?? 2),
-    maxPages: Number(opts['max-pages'] ?? 50),
+    crawlDepth: Number(opts['crawl-depth'] ?? 4),
+    maxPages: Number(opts['max-pages'] ?? 100),
     subdomains: !opts['no-subdomains'],
     // One command runs everything: detection + Chromium verification +
     // evidence + reports are automatic. Opt out with --no-verify/--no-report.
