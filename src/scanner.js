@@ -67,13 +67,13 @@ export function isLocalTarget(rawUrl) {
   } catch { return false; }
 }
 
-export async function fetchWithTimeout(url, { timeout = 10000, method = 'GET', body = null, headers = {} } = {}) {
+export async function fetchWithTimeout(url, { timeout = 10000, method = 'GET', body = null, headers = {}, redirect = 'follow' } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   const started = Date.now();
   try {
     const res = await fetch(url, {
-      method, body, signal: controller.signal, redirect: 'follow',
+      method, body, signal: controller.signal, redirect,
       headers: { 'user-agent': 'xss.js Web Injection Research Toolkit (inert, passive-by-default)', ...headers },
     });
     const text = (await res.text()).slice(0, 2_000_000);
@@ -696,6 +696,27 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     reproducibleSteps: ['Category surface mapped per target; execution fixtures run where surface exists.'],
     remediation: 'No action.' });
 
+
+  // Open redirect chain execution
+  if (mode === 'lab') {
+    const redirectParams = getParams.filter((p) => /redirect|return|next|url|continue|dest|target|goto/i.test(p.name));
+    for (const param of redirectParams.slice(0, 4)) {
+      for (const dest of ['https://attacker.lab/', '//attacker.lab/', 'javascript:alert(1)']) {
+        const u = new URL(rawUrl); u.searchParams.set(param.name, dest);
+        const res = await fetchWithTimeout(u.href, { timeout, headers, redirect: 'manual' });
+        const loc = res.headers.location ?? '';
+        if (/attacker\.lab/.test(loc) || /^javascript:/i.test(loc)) {
+          add({ status: 'VULN', category: 'OPEN REDIRECT', severity: 'medium', cwe: 'CWE-601',
+            parameter: param.name, classification: 'CONFIRMED',
+            title: 'Open redirect CONFIRMED by Location header',
+            evidence: `${param.name}=${dest} -> Location: ${loc}`,
+            reproducibleSteps: [`GET ${u.pathname}?${param.name}=${encodeURIComponent(dest)} and inspect Location.`],
+            remediation: 'Allowlist redirect destinations; relative paths only.' });
+          break;
+        }
+      }
+    }
+  }
   // SSRF: URL-like params -> local collector callback
   if (mode === 'lab' && blindCollector) {
     const urlParams = getParams.filter((p) => /url|uri|link|redirect|callback|webhook|fetch|proxy|image|avatar|src/i.test(p.name));
