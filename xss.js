@@ -155,6 +155,12 @@ async function runAutoscan(opts, c) {
     authHeaders[opts.header.slice(0, idx).trim().toLowerCase()] = opts.header.slice(idx + 1).trim();
   }
   if (Object.keys(authHeaders).length) console.error(c.gray(`auth session: ${Object.keys(authHeaders).join(', ')} (values redacted)`));
+  let spinMsg = 'scanning…';
+  const frames = ['⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏'];
+  let spinIdx = 0;
+  const spinner = progressStream.isTTY && textMode ? setInterval(() => {
+    progressStream.write('\r' + `${frames[spinIdx++ % frames.length]} ${spinMsg}`.slice(0, 160).padEnd(160));
+  }, 80) : null;
   const result = await scanUrls(urls, {
     timeout, concurrency,
     authorized: !opts.passive, passive: Boolean(opts.passive),
@@ -174,14 +180,9 @@ async function runAutoscan(opts, c) {
     evidenceDir: opts['evidence-dir'] ?? 'reports/evidence',
   }, {
     onProgress: ({ percent, message }) => {
-      const frames = ['⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏'];
-      const frame = frames[Math.floor(Date.now() / 80) % frames.length];
-      const line = percent === 100 ? `✔ ${message}` : `${frame} ${message}`;
-      if (progressStream.isTTY && !opts.verbose) {
-        progressStream.write('\r' + line.slice(0, 160).padEnd(160) + (percent === 100 ? '\n' : ''));
-      } else if (percent === 20 || percent === 100 || opts.verbose) {
-        progressStream.write(line.slice(0, 180) + '\n');
-      }
+      spinMsg = message;
+      if (percent === 100) progressStream.write('\r' + `✔ ${message}`.slice(0, 160).padEnd(160) + '\n');
+      else if (!progressStream.isTTY && (percent === 20 || opts.verbose)) progressStream.write(`⠹ ${message}`.slice(0, 180) + '\n');
     },
     onFinding: (f) => {
       if (f.status === 'INFO' && !opts.verbose) return;
@@ -198,6 +199,7 @@ async function runAutoscan(opts, c) {
     },
   });
 
+  if (spinner) { clearInterval(spinner); progressStream.write('\r' + ' '.repeat(160) + '\r'); }
   for (const e of result.summary.errors) console.error(c.red(`[ERROR] ${e.url} - ${e.error}`));
   const s = result.summary;
   const summaryLine = `Summary: targets=${s.targets} total=${s.total} VULN=${s.VULN} POTENTIAL=${s.POTENTIAL} INFO=${s.INFO} errors=${s.errors.length}`;
