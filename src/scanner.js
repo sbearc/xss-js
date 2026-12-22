@@ -361,7 +361,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   }
 
   if (mode === 'lab') {
-    progress('marker-checks', 75, `marker checks ${rawUrl} params=[${params.map((x) => x.name).join(',') || '-'}]`);
+    progress('marker-checks', 75, `marker checks ${rawUrl} params=[${getParams.map((x) => x.name).join(',') || '-'}]`);
     const candidates = [...getParams];
     htmlInv.forms.forEach((form, formIdx) => {
       if (form.method !== 'get') return;
