@@ -53,3 +53,18 @@ test('cli errors are clean with exit code 2', async () => {
   await assert.rejects(cli('url', '--url', 'not a url'),
     (e) => e.code === 2 && /Invalid URL/.test(e.stderr));
 });
+
+test('cli autoscan exits by itself after Summary (no stuck spinner/prompt)', async () => {
+  const { createVulnerableLab } = await import('../examples/vulnerable-lab.js');
+  const lab = createVulnerableLab();
+  const addr = await lab.listen(0);
+  try {
+    const { stderr } = await run('node',
+      [CLI, '--url', `http://127.0.0.1:${addr.port}/?q=test`, '--no-update', '--no-verify',
+        '--no-crawl', '--no-subdomains', '--no-report'],
+      { env: { ...process.env, NO_COLOR: '1' }, timeout: 30000 });
+    assert.match(stderr, /Summary: targets=1/);
+  } finally {
+    await lab.close();
+  }
+});

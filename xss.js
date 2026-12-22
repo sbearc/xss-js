@@ -165,7 +165,9 @@ async function runAutoscan(opts, c) {
   let spinMsg = 'scanning…';
   const frames = ['⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏'];
   let spinIdx = 0;
+  let spinDone = false;
   const spinner = progressStream.isTTY && textMode ? setInterval(() => {
+    if (spinDone) return;
     progressStream.write('\r' + `${frames[spinIdx++ % frames.length]} ${spinMsg}`.slice(0, 160).padEnd(160));
   }, 80) : null;
   const result = await scanUrls(urls, {
@@ -177,7 +179,7 @@ async function runAutoscan(opts, c) {
     headers: authHeaders,
     crawl: !opts['no-crawl'],
     crawlDepth: Number(opts['crawl-depth'] ?? 4),
-    maxPages: Number(opts['max-pages'] ?? 100),
+    maxPages: Number(opts['max-pages'] ?? 50),
     subdomains: !opts['no-subdomains'],
     // One command runs everything: detection + Chromium verification +
     // evidence + reports are automatic. Opt out with --no-verify/--no-report.
@@ -188,6 +190,7 @@ async function runAutoscan(opts, c) {
   }, {
     onProgress: ({ percent, message }) => {
       spinMsg = `${percent}% ${message}`;
+      spinDone = percent === 100;
       if (percent === 100) progressStream.write('\r' + `✔ ${message}`.slice(0, 160).padEnd(160) + '\n');
       else if (!progressStream.isTTY && (percent === 20 || opts.verbose)) progressStream.write(`⠹ ${message}`.slice(0, 180) + '\n');
     },
@@ -258,6 +261,11 @@ async function runAutoscan(opts, c) {
     process.exitCode = 3;
   }
   if (s.errors.length && s.total === 0) process.exitCode = 1;
+  // Scan is finished: return the prompt immediately instead of letting
+  // keep-alive sockets or a timed-out browser verify hold the event loop.
+  await new Promise((resolve) => process.stdout.write('', resolve));
+  await new Promise((resolve) => process.stderr.write('', resolve));
+  process.exit(process.exitCode ?? 0);
 }
 
 async function autoUpdate(opts) {
