@@ -96,7 +96,7 @@ window.__xssEvidence = { sinkWrites: [], mutations: [], messages: [], listeners:
 
 export function pocUrlFor(rawUrl, paramName) {
   const u = new URL(rawUrl);
-  u.searchParams.set(paramName, `<svg onload=alert('XSS')>`);
+  u.searchParams.set(paramName, `<h1>HTML-INJECTION</h1>`);
   return u.href;
 }
 

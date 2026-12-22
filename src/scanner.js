@@ -500,10 +500,11 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
           classification: cls.classification,
           title: `SSTI ${cls.classification} by server-side evidence (${cls.proofType})`,
           evidence: evaluated
-            ? `lab arithmetic fixture {{${a}*${b}}} evaluated to ${expected} by server template. ${cls.note}`
+            ? `Payload: {{${a}*${b}}} | ${a}*${b}=${expected} evaluated by server template. Also tried: ${'${'}${a}*${b}} <%= ${a}*${b} %> #{${a}*${b}}. ${cls.note}`
             : `template delimiters consumed without proven evaluation. ${cls.note}`,
           reproducibleSteps: [`In lab/authorized scope: GET with ${param.name}={{${a}*${b}}} and check for ${expected} in response.`,
             'RCE/sandbox-escape claims require separate lab proof; not attempted here.'],
+          pocUrl: probeUrl(`{{${a}*${b}}}`),
           remediation: 'Never compile user input as template; pass input as data with autoescaping; sandbox user templates.',
         });
       }
