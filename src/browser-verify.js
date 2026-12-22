@@ -149,6 +149,14 @@ export function contextFixtures(marker) {
     ['math><mi//xlink:href="data:x,<script>FLAG</script>"', ''],
     ['isindex formaction="javascript:FLAG"', ''],
     ['keygen autofocus', 'onfocus'], ['a href="javascript:FLAG"', ''],
+    ['div', 'onmouseover'], ['span', 'onclick'], ['button autofocus', 'onfocus'],
+    ['video autoplay', 'onplay'], ['audio autoplay', 'onplay'],
+    ['svg><animate onbegin=FLAG attributeName=x dur=1s', ''],
+    ['math><annotation-xml encoding=text/html><script>FLAG</script>', ''],
+    ['table background="javascript:FLAG"', ''], ['bgsound src=x', 'onerror'],
+    ['link rel=stylesheet href="data:text/css,{}"', ''], ['style', ''],
+    ['form><input type=image src=x', 'onerror'], ['object type=text/html data="data:text/html,<svg onload=FLAG>"', ''],
+    ['iframe src="data:text/html,<svg onload=FLAG>"', ''], ['base href="javascript:FLAG//"', ''],
   ];
   for (const [tag, event] of tagEvents) {
     const probe = event
