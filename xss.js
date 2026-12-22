@@ -160,7 +160,7 @@ async function runAutoscan(opts, c) {
     authorized: !opts.passive, passive: Boolean(opts.passive),
     // One command: local lab submits stored forms automatically;
     // authorized public targets still need explicit --submit-forms.
-    submitForms: Boolean(opts['submit-forms']) || urls.every((u) => isLocalTarget(u)),
+    submitForms: !opts.passive,
     headers: authHeaders,
     crawl: !opts['no-crawl'],
     crawlDepth: Number(opts['crawl-depth'] ?? 2),

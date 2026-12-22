@@ -1032,7 +1032,7 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
             } catch {}
           }
           // sequential path probing: /level1 -> /level2../level10
-          const seq = new URL(r.url).pathname.match(/^(.*\D)(\d+)(\/?)$/);
+          const seq = new URL(r.url).pathname.match(/^(.*\/(?:level|page|step|stage|chapter|part))(\d+)(\/?)$/i);
           if (seq && batch[i].depth < crawlDepth) {
             for (let n = Number(seq[2]) + 1; n <= Number(seq[2]) + 9; n++) {
               const u = new URL(r.url); u.pathname = `${seq[1]}${n}${seq[3]}`; u.search = '';
