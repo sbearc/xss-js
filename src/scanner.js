@@ -667,6 +667,32 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     }
   }
 
+
+  // Service worker + file-upload SVG + self/second-order surfaces
+  if (/serviceWorker\.register/.test(html)) add({
+    status: 'POTENTIAL', category: 'SERVICE WORKER', severity: 'medium', cwe: 'CWE-79',
+    title: 'Service worker registration present',
+    evidence: 'navigator.serviceWorker.register found; SW script source/scope must be same-origin and not user-controlled',
+    reproducibleSteps: ['Inspect SW script URL and scope; check for user-controlled script content.'],
+    remediation: 'Serve SW from fixed same-origin path; never from upload/user content.',
+  });
+  if (mode === 'lab' && submitForms && /type=["']file["']/i.test(html)) {
+    const marker = generateMarker('HEMKEL_SVG');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg"><script>window.__xssExec=['${marker}']</script></svg>`;
+    const form = new FormData();
+    form.append('file', new Blob([svg], { type: 'image/svg+xml' }), 'probe.svg');
+    try {
+      const up = await fetch(rawUrl, { method: 'POST', body: form, headers, signal: AbortSignal.timeout(timeout) });
+      const text = await up.text();
+      if (text.includes(marker) || /image\/svg/i.test(up.headers.get('content-type') ?? '')) add({
+        status: 'POTENTIAL', category: 'SVG UPLOAD XSS', severity: 'high', cwe: 'CWE-79',
+        title: 'SVG upload accepted / reflected',
+        evidence: `SVG probe upload HTTP ${up.status}, content-type=${up.headers.get('content-type') ?? 'none'}; open uploaded file URL to prove script execution`,
+        reproducibleSteps: ['Upload inert SVG probe, open returned file URL in browser, check script execution.'],
+        remediation: 'Serve uploads with Content-Disposition attachment + nosniff, or sanitize SVG.',
+      });
+    } catch {}
+  }
   if (mode === 'lab' && submitForms) {
     progress('api-evidence', 95, 'JSON/API + GraphQL parameter checks (lab only)');
     const endpoints = new Set();
