@@ -187,7 +187,7 @@ async function runAutoscan(opts, c) {
     evidenceDir: opts['evidence-dir'] ?? 'reports/evidence',
   }, {
     onProgress: ({ percent, message }) => {
-      spinMsg = message;
+      spinMsg = `${percent}% ${message}`;
       if (percent === 100) progressStream.write('\r' + `✔ ${message}`.slice(0, 160).padEnd(160) + '\n');
       else if (!progressStream.isTTY && (percent === 20 || opts.verbose)) progressStream.write(`⠹ ${message}`.slice(0, 180) + '\n');
     },
