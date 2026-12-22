@@ -32,6 +32,9 @@ import { analyzeUrl, analyzeHeaders } from './inputs.js';
 import { inventoryHtml } from './html.js';
 import { scanDom } from './dom.js';
 import { detectContexts } from './context.js';
+import { analyze } from './analyzer.js';
+import { detectDefenses } from './filters.js';
+import { CATEGORIES } from './categories.js';
 import { generateMarker, inertPolyglot } from './marker.js';
 import { analyzeInjections } from './injection/index.js';
 import { ToolkitError } from './errors.js';
@@ -275,6 +278,15 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     });
   }
 
+  try {
+    const analysis = analyze({ html, url: rawUrl, headers: headerText });
+    const defenses = detectDefenses(html);
+    add({ status: 'INFO', category: 'ANALYZER', severity: 'info', cwe: 'CWE-200',
+      title: 'Analyzer + filters + categories coverage',
+      evidence: `categories=${CATEGORIES.length} analyzerFindings=${analysis.findings.length} defenses=[${defenses.signals.map((d) => d.name).join(', ') || 'none'}]`,
+      reproducibleSteps: ['Static analyzer, defense filter detection, and category taxonomy run on every target.'],
+      remediation: 'No action.' });
+  } catch {}
   progress('xss-static', 45, 'XSS categories: DOM / PostMessage / mXSS / Stored / Blind surface');
   const dom = /\.js(\?|$)/i.test(rawUrl) ? { sinks: [], sources: [], sanitizers: [], flowHints: [], warnings: [] } : scanDom(html);
   const reachability = sinkReachability(html);
