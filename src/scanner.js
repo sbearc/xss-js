@@ -695,6 +695,27 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     evidence: categorySurface.map(([n, s]) => `${n}=${s ? 'surface' : 'no-surface'}`).join(', '),
     reproducibleSteps: ['Category surface mapped per target; execution fixtures run where surface exists.'],
     remediation: 'No action.' });
+
+  // SSRF: URL-like params -> local collector callback
+  if (mode === 'lab' && blindCollector) {
+    const urlParams = getParams.filter((p) => /url|uri|link|redirect|callback|webhook|fetch|proxy|image|avatar|src/i.test(p.name));
+    for (const param of urlParams.slice(0, 4)) {
+      const marker = generateMarker('HEMKEL_SSRF');
+      const u = new URL(rawUrl);
+      u.searchParams.set(param.name, `${blindCollector.origin}/hit?marker=${marker}&origin=ssrf`);
+      await fetchWithTimeout(u.href, { timeout, headers });
+      await new Promise((r) => setTimeout(r, 300));
+      const hit = (blindCollector.hits ?? []).find((h) => h.marker === marker);
+      add({
+        status: hit ? 'VULN' : 'INFO', category: 'SSRF', severity: hit ? 'high' : 'info', cwe: 'CWE-918',
+        parameter: param.name, classification: hit ? 'CONFIRMED' : 'INFORMATIONAL',
+        title: hit ? 'SSRF CONFIRMED by local collector callback' : 'SSRF probe no callback',
+        evidence: hit ? `server fetched collector URL for param ${param.name}; marker=${marker}` : `no collector hit for param ${param.name}`,
+        reproducibleSteps: [`Set ${param.name} to a collector URL you own and watch for server-side fetch.`],
+        remediation: 'Allowlist outbound hosts; block private/metadata ranges; validate redirects.',
+      });
+    }
+  }
   // Hidden parameter discovery (Arjun-style) + reflection char matrix (kxss-style)
   if (mode === 'lab' && !siteCache.has(`hidden:${url.origin}`)) {
     siteCache.add(`hidden:${url.origin}`);
@@ -1051,7 +1072,7 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
     const addr = await collector.listen(0);
     collector.origin = `http://127.0.0.1:${addr.port}`;
   }
-  const scanOpts = { ...opts, siteCache: new Set(), blindCollector: collector ? { origin: collector.origin } : null };
+  const scanOpts = { ...opts, siteCache: new Set(), blindCollector: collector ? { origin: collector.origin, hits: collector.hits } : null };
   // Subdomain discovery (passive CT + Wayback). Authorized: subdomains are
   // crawled + auto-tested in the same command. Public passive: listed only.
   const reconFindings = [];
