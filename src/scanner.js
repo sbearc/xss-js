@@ -198,7 +198,8 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   } = opts;
   let url;
   try { url = new URL(rawUrl); } catch { throw new ToolkitError(`Invalid URL: ${rawUrl}`, 'E_BAD_URL'); }
-  if (!/^https?:$/.test(url.protocol)) throw new ToolkitError(`Only http/https URLs are supported: ${rawUrl}`, 'E_BAD_URL');
+  if (/^wss?:$/.test(url.protocol)) return scanWebSocketTarget(rawUrl, opts, emit);
+  if (!/^https?:$/.test(url.protocol)) throw new ToolkitError(`Only http/https/ws/wss URLs are supported: ${rawUrl}`, 'E_BAD_URL');
 
   const local = isLocalTarget(rawUrl);
   const mode = passive ? 'passive' : (local || authorized) ? 'lab' : 'passive';
@@ -577,6 +578,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
       remediation: 'Rotate if live; move secrets server-side; use scoped public keys only.',
     });
   }
+  if (/^api\./.test(url.hostname) || /\/(api|graphql)(\/|$)/.test(url.pathname)) minedEndpoints.add(url.pathname);
   const allMined = {
     endpoints: [...minedEndpoints],
     params: [...new Set(mined.flatMap((m) => m.params))],
@@ -676,6 +678,101 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     }
   }
 
+
+  if (mode === 'lab' && submitForms) {
+    progress('exposure', 95, 'exposure checks (lab/authorized)');
+    const exposures = [
+      ['/.env', /(?:^|\n)[A-Z_]+=/, 'environment file readable'],
+      ['/.git/HEAD', /^ref: refs\//m, 'git repository metadata readable'],
+      ['/.git/config', /\[core\]/, 'git config readable'],
+      ['/backup.sql', /CREATE TABLE|INSERT INTO/i, 'database backup readable'],
+      ['/actuator/env', /"propertySources"|"activeProfiles"/, 'Spring actuator env exposed'],
+      ['/debug', /stack trace|Traceback|Whoops/i, 'debug page exposed'],
+    ];
+    for (const [path, pattern, title] of exposures) {
+      const r = await fetchWithTimeout(new URL(path, rawUrl).href, { timeout, headers });
+      if (r.ok && r.status === 200 && pattern.test(r.text)) add({
+        status: 'VULN', category: 'EXPOSURE', severity: 'high', cwe: 'CWE-200',
+        parameter: path, classification: 'CONFIRMED',
+        title: `${title} at ${path} (CONFIRMED)`,
+        evidence: `GET ${path} returned 200 with sensitive content signature; body redacted, not printed`,
+        reproducibleSteps: [`GET ${path} and confirm content signature.`],
+        remediation: 'Block sensitive paths at the edge; remove files from web root; rotate exposed secrets.',
+      });
+    }
+    // Cache poisoning: unkeyed header reflected + served from cache to clean request
+    const poisonHost = `poison-${generateMarker('HEMKEL_CACHE').toLowerCase()}.lab`;
+    const probeUrl = new URL(rawUrl);
+    probeUrl.searchParams.set('cacheprobe', poisonHost);
+    const first = await fetchWithTimeout(probeUrl.href, { timeout, headers: { ...headers, 'x-forwarded-host': poisonHost } });
+    if (first.ok && first.text.includes(poisonHost)) {
+      const clean = await fetchWithTimeout(probeUrl.href, { timeout, headers });
+      const poisoned = clean.ok && clean.text.includes(poisonHost);
+      add({
+        status: poisoned ? 'VULN' : 'POTENTIAL', category: 'CACHE POISONING',
+        severity: poisoned ? 'high' : 'medium', cwe: 'CWE-444',
+        classification: poisoned ? 'CONFIRMED' : 'POTENTIAL',
+        title: poisoned ? 'Cache poisoning CONFIRMED: unkeyed X-Forwarded-Host served to clean request'
+          : 'Unkeyed X-Forwarded-Host reflected (cache storage unproven)',
+        evidence: poisoned
+          ? `marker host ${poisonHost} reflected, then returned to a clean request without the header (x-cache=${clean.headers['x-cache'] ?? 'n/a'})`
+          : `marker host ${poisonHost} reflected in response; clean request did not receive it`,
+        reproducibleSteps: ['Request page with X-Forwarded-Host marker, then request clean and compare.'],
+        remediation: 'Include reflected headers in cache key or strip them at edge; do not reflect Host headers into cached pages.',
+      });
+    }
+  }
+  if (mode === 'lab' && submitForms) {
+    progress('graphql-deep', 95, 'GraphQL deep checks (lab/authorized)');
+    const gqlEndpoints = [...minedEndpoints].filter((e) => /graphql/i.test(e));
+    for (const ep of gqlEndpoints.slice(0, 3)) {
+      let epUrl; try { epUrl = new URL(ep, rawUrl); } catch { continue; }
+      if (epUrl.origin !== url.origin) continue;
+      const post = (payload) => fetchWithTimeout(epUrl.href, {
+        timeout, method: 'POST', body: JSON.stringify(payload),
+        headers: { ...headers, 'content-type': 'application/json' },
+      });
+      const intro = await post({ query: '{__schema{queryType{name} types{name}}}' });
+      if (intro.ok && /"__schema"|"queryType"/.test(intro.text)) add({
+        status: 'VULN', category: 'GRAPHQL INTROSPECTION', severity: 'medium', cwe: 'CWE-200',
+        parameter: `graphql:${epUrl.pathname}`, classification: 'CONFIRMED',
+        title: 'GraphQL introspection enabled (CONFIRMED)',
+        evidence: `__schema query returned schema types from ${epUrl.pathname}`,
+        reproducibleSteps: ['POST {__schema{queryType{name} types{name}}} to the GraphQL endpoint.'],
+        remediation: 'Disable introspection in production; allowlist persisted queries.',
+      });
+      const suggest = await post({ query: '{usr{id}}' });
+      if (suggest.ok && /Did you mean/.test(suggest.text)) add({
+        status: 'POTENTIAL', category: 'GRAPHQL FIELD SUGGESTION', severity: 'low', cwe: 'CWE-200',
+        parameter: `graphql:${epUrl.pathname}`, classification: 'POTENTIAL',
+        title: 'GraphQL field suggestions leak schema names',
+        evidence: 'invalid field error includes "Did you mean" suggestion',
+        reproducibleSteps: ['POST a misspelled field query and inspect error suggestions.'],
+        remediation: 'Disable field suggestions in production errors.',
+      });
+      const deep = '{a{b{c{d{e{f{g{h{i{j{k{l{m{n{o{p{q{r{s{t{u{v{w{x{y{z{__typename}}}}}}}}}}}}}}}}}}}}}}}}}}}}';
+      const deepRes = await post({ query: deep });
+      const batchRes = await post(Array.from({ length: 10 }, () => ({ query: '{__typename}' })));
+      const batchOk = batchRes.ok && (batchRes.text.match(/__typename/g) ?? []).length >= 10;
+      if (batchOk) add({
+        status: 'POTENTIAL', category: 'GRAPHQL BATCHING', severity: 'medium', cwe: 'CWE-770',
+        parameter: `graphql:${epUrl.pathname}`, classification: 'POTENTIAL',
+        title: 'GraphQL batching accepts 10 operations in one request',
+        evidence: 'array of 10 operations executed; rate-limit bypass surface (depth response recorded separately)',
+        reproducibleSteps: ['POST a JSON array of operations to the GraphQL endpoint.'],
+        remediation: 'Disable/limit batching; enforce depth + complexity limits.',
+      });
+      if (deepRes.ok && !/depth|complexity|too deep/i.test(deepRes.text)) add({
+        status: 'INFO', category: 'GRAPHQL DEPTH', severity: 'info', cwe: 'CWE-770',
+        parameter: `graphql:${epUrl.pathname}`,
+        title: 'GraphQL depth limit not observed on deep query',
+        evidence: `26-level nested query answered HTTP ${deepRes.status} without depth-limit error`,
+        reproducibleSteps: ['POST a deeply nested query and inspect for depth/complexity errors.'],
+        remediation: 'Enforce query depth and complexity limits.',
+      });
+    }
+  }
+
   let verification = null;
   if (verify || browser) {
     if (mode !== 'lab') {
@@ -765,6 +862,62 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
       ? 'Passive public scan: single GET + offline analysis. No payloads, marker planting, blind callbacks, or exploitation. Findings capped at POTENTIAL.'
       : 'Local lab / explicitly authorized scan with inert markers only. VULN requires reproduction/runtime verification.',
   };
+}
+
+
+export async function scanWebSocketTarget(rawUrl, opts = {}, emit = {}) {
+  const { timeout = 10000, authorized = false, passive = false, headers = {} } = opts;
+  const local = isLocalTarget(rawUrl.replace(/^ws/, 'http'));
+  const mode = passive ? 'passive' : (local || authorized) ? 'lab' : 'passive';
+  const findings = [];
+  const add = (f) => { const full = finding({ url: rawUrl }, f); findings.push(full); emit.onFinding?.(full); return full; };
+  emit.onProgress?.({ stage: 'ws', percent: 10, message: `websocket target mode=${mode}`, url: rawUrl });
+  if (mode !== 'lab') {
+    add({ status: 'INFO', category: 'WEBSOCKET', severity: 'info', cwe: 'CWE-200',
+      title: 'WebSocket target inventoried (passive)',
+      evidence: 'public wss target without authorization: no connection/message sent',
+      reproducibleSteps: ['Re-run with --authorized if you hold explicit authorization.'],
+      remediation: 'No action.' });
+  } else {
+    const marker = generateMarker('HEMKEL_WS');
+    const plain = await wsEchoCheck(rawUrl, marker, Math.min(timeout, 5000), { headers });
+    if (plain.ok) {
+      add({ status: plain.reflected ? 'POTENTIAL' : 'INFO', category: 'WEBSOCKET REFLECTION',
+        severity: plain.reflected ? 'medium' : 'info', cwe: 'CWE-79',
+        classification: plain.reflected ? 'POTENTIAL' : 'INFORMATIONAL',
+        title: plain.reflected ? 'WebSocket message reflected' : 'WebSocket reachable, no reflection',
+        evidence: plain.reflected ? 'inert marker echoed by server; XSS needs DOM sink on receive'
+          : `connected without ${headers.cookie ? 'extra' : 'any'} auth challenge; marker not echoed`,
+        reproducibleSteps: ['Connect to the WS endpoint in lab and send an inert marker.'],
+        remediation: 'Authenticate WS upgrade; encode messages at render.' });
+      if (!headers.cookie && !headers.authorization) add({
+        status: 'POTENTIAL', category: 'WEBSOCKET AUTH', severity: 'medium', cwe: 'CWE-862',
+        classification: 'POTENTIAL', title: 'WebSocket accepts unauthenticated connection',
+        evidence: 'upgrade succeeded with no cookie/authorization header',
+        reproducibleSteps: ['Connect without credentials and observe upgrade success.'],
+        remediation: 'Require auth on WS upgrade; bind session to connection.' });
+    } else {
+      add({ status: 'INFO', category: 'WEBSOCKET', severity: 'info', cwe: 'CWE-200',
+        title: 'WebSocket connection failed', evidence: String(plain.error).slice(0, 160),
+        reproducibleSteps: ['Verify endpoint/path and auth requirements.'], remediation: 'No action.' });
+    }
+    const foreign = await wsEchoCheck(rawUrl, marker, Math.min(timeout, 5000),
+      { origin: 'https://attacker.lab', headers });
+    if (foreign.ok) add({
+      status: 'VULN', category: 'CSWSH', severity: 'high', cwe: 'CWE-352', classification: 'CONFIRMED',
+      title: 'Cross-Site WebSocket Hijacking: foreign Origin accepted (CONFIRMED)',
+      evidence: 'upgrade with Origin https://attacker.lab succeeded; server does not validate Origin',
+      reproducibleSteps: ['Connect with a foreign Origin header and observe upgrade success.'],
+      remediation: 'Validate Origin allowlist on WS upgrade; require CSRF token for cookie-auth WS.' });
+  }
+  const deduped = dedupeFindings(findings);
+  emit.onProgress?.({ stage: 'done', percent: 100, message: `scan complete: ${deduped.length} findings`, url: rawUrl });
+  return { url: rawUrl, mode, local, authorized: Boolean(authorized), inventory: null, links: [],
+    engines: [], findings: deduped,
+    summary: { VULN: deduped.filter((f) => f.status === 'VULN').length,
+      POTENTIAL: deduped.filter((f) => f.status === 'POTENTIAL').length,
+      INFO: deduped.filter((f) => f.status === 'INFO').length, total: deduped.length },
+    verification: null, scope: 'WebSocket target: lab/authorized only for connection tests.' };
 }
 
 export async function scanUrls(urls, opts = {}, emit = {}) {

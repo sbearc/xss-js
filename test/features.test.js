@@ -58,7 +58,7 @@ test('one-command lab scan: crawl, api, ws, openapi, cors, blind, stored', async
     const cats = new Set(result.findings.map((f) => f.category));
     if (!result.targets[0].verification?.available) return t.skip('Chromium unavailable');
     for (const expected of ['JSON API REFLECTION', 'OPENAPI DISCOVERY', 'JS MINING',
-      'WEBSOCKET REFLECTION', 'CORS', 'STORED XSS', 'BLIND/STORED XSS', 'SECRET IN JS']) {
+      'WEBSOCKET REFLECTION', 'CORS', 'STORED XSS', 'BLIND/STORED XSS', 'SECRET IN JS', 'EXPOSURE', 'GRAPHQL INTROSPECTION']) {
       assert.ok(cats.has(expected), `missing ${expected}: ${[...cats].join(',')}`);
     }
     assert.ok(result.summary.targets > 1, 'crawl must visit linked pages');
@@ -69,5 +69,7 @@ test('one-command lab scan: crawl, api, ws, openapi, cors, blind, stored', async
     assert.equal(cors.classification, 'CONFIRMED');
     const blind = result.findings.find((f) => f.category === 'BLIND/STORED XSS');
     assert.equal(blind.classification, 'CONFIRMED');
+    assert.ok(result.findings.some((f) => f.category === 'EXPOSURE' && f.classification === 'CONFIRMED'));
+    assert.ok(result.findings.some((f) => f.category === 'GRAPHQL INTROSPECTION' && f.classification === 'CONFIRMED'));
   } finally { await lab.close(); }
 });

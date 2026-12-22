@@ -29,11 +29,15 @@ That is the only command you need. It runs everything automatically:
 - JS mining (endpoints, params, source maps, redacted secrets), tech
   fingerprint, JWT offline analysis, CORS/cache checks, WebSocket checks
 - blind/stored proof via a local-only collector callback (lab)
+- exposure checks (.env/.git/backup/actuator), GraphQL deep checks
+  (introspection, suggestions, batching, depth), cache-poisoning proof
 - evidence saved to `reports/evidence/`
 - reports written to `reports/report.json`, `reports/report.html` and
   `reports/report.sarif` (CI gate: `--fail-on confirmed`, diff: `--diff`)
 
-Public targets are **passive-only automatically** (single GET + offline
+Direct targets work too: `node xss.js --url wss://host/ws` (CSWSH, WS auth,
+message reflection) and `node xss.js --url https://api.host/api/...`
+(JSON/GraphQL, CORS, JWT, exposure). Public targets are **passive-only automatically** (single GET + offline
 analysis, findings capped at POTENTIAL). Localhost/lab targets run the full
 pipeline. Add `--authorized` only for targets you are explicitly authorized
 to test actively. Opt out with `--no-verify` or `--no-report`.

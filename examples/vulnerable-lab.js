@@ -15,6 +15,7 @@ export function createVulnerableLab() {
   const requests = [];
   const sockets = new Set();
   let storedComment = '';
+  const labCache = new Map(); // keyed by URL only: headers are unkeyed (real cache behavior)
   const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
@@ -83,7 +84,24 @@ export function createVulnerableLab() {
       req.on('data', (c) => { body += c; });
       req.on('end', () => {
         let parsed = {}; try { parsed = JSON.parse(body || '{}'); } catch {}
+        if (Array.isArray(parsed)) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+            .end(JSON.stringify(parsed.map(() => ({ data: { __typename: 'Query' } }))));
+          return;
+        }
         const value = parsed.variables?.q ?? parsed.q ?? '';
+        if (url.pathname === '/graphql' && /__schema|__type/.test(parsed.query ?? '')) {
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            data: { __schema: { queryType: { name: 'Query' }, types: [{ name: 'User' }, { name: 'Query' }] } },
+          }));
+          return;
+        }
+        if (url.pathname === '/graphql' && /usr|emial/.test(parsed.query ?? '')) {
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            errors: [{ message: 'Cannot query field "usr" on type "Query". Did you mean "user"?' }],
+          }));
+          return;
+        }
         res.writeHead(200, { 'content-type': 'application/json' })
           .end(JSON.stringify({ results: [value] }));
       });
@@ -97,7 +115,7 @@ export function createVulnerableLab() {
     }
     if (url.pathname === '/app.js') {
       res.writeHead(200, { 'content-type': 'application/javascript' }).end(
-        'fetch("/api/search",{method:"POST"}); const k="sk-lab-1234567890abcdef";' +
+        'fetch("/api/search",{method:"POST"}); fetch("/graphql",{method:"POST"}); const k="sk-lab-1234567890abcdef";' +
         'const ws=new WebSocket("ws://"+location.host+"/ws");' +
         '//# sourceMappingURL=/app.js.map');
       return;
@@ -115,6 +133,23 @@ export function createVulnerableLab() {
         'content-type': 'text/html',
         ...(origin ? { 'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true' } : {}),
       }).end('<html><body>cors lab</body></html>');
+      return;
+    }
+    if (url.pathname === '/.env') {
+      res.writeHead(200, { 'content-type': 'text/plain' }).end('APP_ENV=lab\nDB_PASSWORD=lab-only-not-real\n');
+      return;
+    }
+    if (url.pathname === '/.git/HEAD') {
+      res.writeHead(200, { 'content-type': 'text/plain' }).end('ref: refs/heads/main\n');
+      return;
+    }
+    if (url.pathname === '/cache') {
+      const key = url.pathname + url.search;
+      if (!labCache.has(key)) {
+        const host = req.headers['x-forwarded-host'] ?? 'lab.local';
+        labCache.set(key, `<html><body><a href="https://${host}/">home</a> cached page</body></html>`);
+      }
+      res.writeHead(200, { 'content-type': 'text/html', 'x-cache': 'HIT' }).end(labCache.get(key));
       return;
     }
     if (url.pathname === '/safe') {
@@ -142,7 +177,7 @@ export function createVulnerableLab() {
         <button type="submit">Post</button>
       </form>
       <nav><a href="/script?q=test">script</a> <a href="/attr?q=test">attr</a>
-      <a href="/cors">cors</a> <a href="/private">private</a></nav>
+      <a href="/cors">cors</a> <a href="/cache">cache</a> <a href="/private">private</a></nav>
       <script src="/app.js"></script>
       <div id="stored">${storedComment}</div>
       <div id="out"></div>
