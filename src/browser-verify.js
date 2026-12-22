@@ -568,8 +568,8 @@ export class BrowserVerifier {
       }
 
       // --- CSS Injection: marker custom-property rule via style-ish params
-      const cssParams = (plan.getParams ?? []).filter((p) => /theme|color|bg|style|css|font/i.test(p.name));
-      for (const param of cssParams.slice(0, 4)) {
+      const cssParams = plan.getParams ?? []; // execute CSS fixture on every parameter
+      for (const param of cssParams.slice(0, 8)) {
         const marker = generateMarker('HEMKEL_BROWSER_CSS');
         const probe = `body{--xss-marker:${marker}}`;
         const testUrl = new URL(rawUrl);
