@@ -276,7 +276,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   }
 
   progress('xss-static', 45, 'XSS categories: DOM / PostMessage / mXSS / Stored / Blind surface');
-  const dom = scanDom(html);
+  const dom = /\.js(\?|$)/i.test(rawUrl) ? { sinks: [], sources: [], findings: [] } : scanDom(html);
   const reachability = sinkReachability(html);
   for (const hint of dom.flowHints) {
     const reach = reachability.find((r) => hint.code.includes(r.code.slice(0, 40)));
