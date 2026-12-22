@@ -135,6 +135,7 @@ async function dorkTargets(query) {
   const site = /site:([\w.-]+)/.exec(query)?.[1];
   const scoped = site ? urls.filter((u) => { try { return new URL(u).hostname.endsWith(site); } catch { return false; } }) : urls;
   console.error(`scope: ${site ?? 'all'} -> ${scoped.length} in-scope`);
+  scoped.forEach((u) => console.error(`searching target on : ${u}`));
   return [...new Set(scoped)].slice(0, 20).join(',');
 }
 async function githubSearchTargets(searchUrl) {
@@ -142,6 +143,7 @@ async function githubSearchTargets(searchUrl) {
   const data = await fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&per_page=20`, { headers: { 'user-agent': 'xss.js' } }).then((r) => r.json()).catch(() => ({}));
   const urls = (data.items ?? []).map((r) => r.homepage || r.html_url).filter(Boolean);
   console.error(`github search: ${q} -> ${urls.length} targets`);
+  urls.forEach((u) => console.error(`searching target on : ${u}`));
   return urls.join(',');
 }
 async function runAutoscan(opts, c) {
