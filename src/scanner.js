@@ -699,6 +699,18 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
 
 
 
+
+  // WAF fingerprint from response headers
+  {
+    const h = JSON.stringify(page.headers).toLowerCase();
+    const waf = /cloudflare/.test(h) ? 'Cloudflare' : /akamai/.test(h) ? 'Akamai'
+      : /imperva|incapsula/.test(h) ? 'Imperva' : /sucuri/.test(h) ? 'Sucuri'
+      : /aws|cloudfront/.test(h) ? 'AWS CloudFront/WAF' : /mod_security|modsecurity/.test(h) ? 'ModSecurity' : null;
+    if (waf) add({ status: 'INFO', category: 'WAF', severity: 'info', cwe: 'CWE-200',
+      title: `WAF fingerprint: ${waf}`,
+      evidence: `response headers indicate ${waf}; WAF mutation fixtures prioritized`,
+      reproducibleSteps: ['Inspect response headers.'], remediation: 'No action; informational.' });
+  }
   // HTTP methods GET POST PUT DELETE reflection test
   if (mode === 'lab') {
     for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
