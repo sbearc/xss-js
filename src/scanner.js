@@ -958,7 +958,7 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
     const addr = await collector.listen(0);
     collector.origin = `http://127.0.0.1:${addr.port}`;
   }
-  const scanOpts = { ...opts, blindCollector: collector ? { origin: collector.origin } : null };
+  const scanOpts = { ...opts, siteCache: new Set(), blindCollector: collector ? { origin: collector.origin } : null };
   // Subdomain discovery (passive CT + Wayback). Authorized: subdomains are
   // crawled + auto-tested in the same command. Public passive: listed only.
   const reconFindings = [];
