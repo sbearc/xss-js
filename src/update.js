@@ -12,7 +12,7 @@ export function compareVersions(a, b) {
 }
 export async function checkForUpdate(rootDir) {
   const local = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
-  const res = await fetch(RAW_PACKAGE, { signal: AbortSignal.timeout(4000) });
+  const res = await fetch(`${RAW_PACKAGE}?t=${Date.now()}`, { signal: AbortSignal.timeout(4000), headers: { 'cache-control': 'no-cache' } });
   if (!res.ok) throw new Error(`update check HTTP ${res.status}`);
   const remote = await res.json();
   return { current: local.version, latest: remote.version, updateAvailable: compareVersions(remote.version, local.version) > 0 };
