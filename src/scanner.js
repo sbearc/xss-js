@@ -172,7 +172,7 @@ export function verifyDomFlow(html, pageUrl, marker) {
     sessionStorage: { getItem: () => marker, setItem() {}, removeItem() {} },
     navigator: { userAgent: 'xss.js-lab' }, history: { pushState() {}, replaceState() {} },
     addEventListener: (ev, fn) => { (listeners[ev] ??= []).push(fn); },
-    postMessage() {}, fetch: () => Promise.reject(new Error('network disabled in lab sandbox')),
+    postMessage() {}, fetch: () => Promise.resolve({ ok: false, text: async () => '', json: async () => ({}) }),
     XMLHttpRequest: class { open() {} send() {} setRequestHeader() {} },
     DOMPurify: { sanitize: (v) => String(v).replace(/<[^>]*>/g, '') },
   };
