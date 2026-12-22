@@ -83,7 +83,7 @@ export function scanDom(source) {
   for (const sink of sinks) {
     const code = lines[sink.line - 1] ?? '';
     for (const [v, fromLine] of taintedVars) {
-      if (new RegExp(`\\b${v}\\b`).test(code) && sink.line !== fromLine) {
+      if (code.length < 500 && new RegExp(`\\b${v}\\b`).test(code) && sink.line !== fromLine) {
         flowHints.push({ type: 'variable-flow', variable: v, sourceLine: fromLine, sinkLine: sink.line, sink: sink.name, code: code.trim().slice(0, 200) });
       }
     }
