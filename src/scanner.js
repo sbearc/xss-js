@@ -1060,15 +1060,21 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
         remediation: 'Ensure legacy API endpoints are decommissioned or authenticated.' });
     } catch {}
   }
+  if (crawl && first && !isLocalTarget(first)) {
+    try {
+      const origin = new URL(first).origin;
+      const sm = await fetchWithTimeout(`${origin}/sitemap.xml`, { timeout: 4000 });
+      if (sm.ok) for (const u of parseSitemap(sm.text).slice(0, 30)) {
+        try { if (new URL(u).origin === origin) urls.push(u); } catch {}
+      }
+      const rb = await fetchWithTimeout(`${origin}/robots.txt`, { timeout: 4000 });
+      if (rb.ok) for (const path of parseRobots(rb.text).slice(0, 20)) urls.push(origin + path);
+    } catch {}
+  }
   const results = [];
   const visited = new Set();
   const normalize = (u) => { const x = new URL(u); x.hash = ''; return x.href; };
   let frontier = urls.map((u) => ({ url: u, depth: 0 }));
-  if (crawl && first && !isLocalTarget(first)) {
-    const origin = new URL(first).origin;
-    for (const path of ['/login','/register','/signup','/search?q=test','/search?query=test','/?q=test','/?search=test','/api/','/api/docs','/docs','/blog','/about','/contact','/pricing','/features','/download','/app','/dashboard','/admin','/profile','/settings','/help','/support','/faq','/legal','/privacy','/terms','/marketplace','/dist','/sitemap.xml','/robots.txt']) {
-      frontier.push({ url: origin + path, depth: 1, priority: 2 });
-    }
   }
   try {
     while (frontier.length && results.length < maxPages) {
