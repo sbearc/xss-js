@@ -71,6 +71,37 @@ test('reflection gate: non-reflected params skip fixture loop (no stuck scan)', 
   });
 });
 
+test('input-fill: EVERY input column and button is injected, not just first 3', async (t) => {
+  const { createServer } = await import('node:http');
+  // Vulnerable sink reads the email field (4th column, a type the old
+  // selector missed) and only fires from the 4th button (old cap was 3).
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(`<html><body>
+      <input type="text" name="a"><input type="search" name="b">
+      <textarea name="c"></textarea><input type="email" name="d">
+      <input type="url" name="e"><div contenteditable name="f"></div>
+      <select name="g"><option value="x">x</option></select>
+      <button>1</button><button>2</button><button>3</button>
+      <button id="go">4</button><div id="out"></div>
+      <script>document.getElementById('go').onclick = () => {
+        document.getElementById('out').innerHTML = document.querySelector('[name=d]').value;
+      };</script></body></html>`);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const r = await verifyWithBrowser(`${base}/`, { getParams: [] }, {});
+    if (!r.available) return t.skip(`Chromium unavailable: ${r.reason}`);
+    const rec = r.records.find((x) => x.category === 'DOM XSS' && x.parameter === 'dom:input');
+    assert.ok(rec, JSON.stringify(r.records.map((x) => [x.category, x.parameter])));
+    assert.equal(rec.classification, 'CONFIRMED', rec.evidence);
+    assert.ok(rec.detail.inputsTested >= 7, JSON.stringify(rec.detail.inputFields));
+    assert.ok(rec.detail.inputFields.some((f) => f.type === 'email' && f.name === 'd'));
+    assert.ok(rec.detail.buttonsClicked >= 4, `buttonsClicked=${rec.detail.buttonsClicked}`);
+  } finally { server.close(); }
+});
+
 test('fallback when Chromium unavailable: no crash, no upgrade', async () => {
   const r = await verifyWithBrowser('http://127.0.0.1:1/', { getParams: [{ name: 'q' }] },
     { executablePath: '/nonexistent/chromium-binary' });
