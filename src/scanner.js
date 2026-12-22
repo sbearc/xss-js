@@ -702,6 +702,22 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
 
 
 
+
+  // API JSON deep fuzz: POST/PUT JSON bodies with markup marker
+  if (mode === 'lab') {
+    for (const method of ['POST', 'PUT']) {
+      const marker = generateMarker('HEMKEL_API');
+      const res = await fetchWithTimeout(rawUrl, { timeout, method,
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ q: `<svg onload=alert(1)>${marker}`, query: marker, name: marker, message: marker, url: marker }) });
+      if (res.ok && res.text.includes(marker) && /text\/html/.test(res.headers['content-type'] ?? '')) add({
+        status: 'POTENTIAL', category: 'API XSS', severity: 'medium', cwe: 'CWE-79',
+        parameter: method, title: `${method} JSON reflected into HTML`,
+        evidence: `${method} JSON marker reflected with text/html content-type`,
+        reproducibleSteps: [`Send ${method} JSON with inert markup marker.`],
+        remediation: 'Return JSON content-type; encode reflected fields.' });
+    }
+  }
   // Special Character Reflection Matrix
   if (mode === 'lab' && getParams.length) {
     const param = getParams[0];
