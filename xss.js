@@ -308,7 +308,8 @@ async function main() {
     return;
   }
   await autoUpdate(opts);
-  const cmd = opts._[0] ?? ((opts.url || opts.dork) ? 'autoscan' : 'help');
+  if (opts.dork && opts._.length) opts.dork = `${opts.dork} ${opts._.join(' ')}`;
+  const cmd = opts.dork ? 'autoscan' : (opts._[0] ?? (opts.url ? 'autoscan' : 'help'));
   const c = createPalette({ enabled: opts['no-color'] ? false : undefined });
 
   switch (cmd) {
