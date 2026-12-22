@@ -37,7 +37,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const key = a.slice(2);
-      if (['json', 'polyglot', 'no-color', 'help', 'injections', 'probes', 'authorized', 'passive', 'submit-forms', 'verify', 'headless', 'headed', 'no-verify', 'no-report', 'no-crawl', 'no-subdomains', 'no-update', 'check-update', 'verbose'].includes(key)) opts[key] = true;
+      if (['json', 'polyglot', 'no-color', 'help', 'injections', 'probes', 'authorized', 'passive', 'submit-forms', 'verify', 'headless', 'headed', 'no-verify', 'no-report', 'no-crawl', 'no-subdomains', 'no-update', 'check-update', 'verbose', 'passive'].includes(key)) opts[key] = true;
       else opts[key] = argv[++i];
     } else opts._.push(a);
   }
@@ -53,8 +53,8 @@ verification + evidence + JSON/HTML reports):
                                       (single GET + offline analysis, capped POTENTIAL).
                                       Localhost/lab runs the full pipeline incl.
                                       browser CONFIRMED/POTENTIAL/FALSE POSITIVE.
-                                      Add --authorized only for targets you are
-                                      explicitly authorized to test actively.
+                                      Active by default; add --passive for
+                                      read-only inventory only.
                                       Opt-outs: --no-verify --no-report
 
 Commands:
@@ -138,7 +138,7 @@ async function runAutoscan(opts, c) {
 
   console.error(c.bold(c.cyan('🕶️  xss.js automatic Web Injection scan')));
   console.error(c.gray(`targets=${urls.length} timeout=${timeout}ms concurrency=${concurrency}` +
-    `${opts.authorized ? ' AUTHORIZED (inert checks on)' : ''}${opts.passive ? ' PASSIVE forced' : ''}`));
+    `${opts.passive ? ' PASSIVE' : ' ACTIVE (inert checks on)'}`));
 
   if (opts.browser && opts.browser !== 'chromium') throw new ToolkitError(`Unsupported --browser ${opts.browser} (only chromium)`, 'E_USAGE');
   // Auth session: values come from env/file/header flag, never printed.
@@ -157,7 +157,7 @@ async function runAutoscan(opts, c) {
   if (Object.keys(authHeaders).length) console.error(c.gray(`auth session: ${Object.keys(authHeaders).join(', ')} (values redacted)`));
   const result = await scanUrls(urls, {
     timeout, concurrency,
-    authorized: Boolean(opts.authorized), passive: Boolean(opts.passive),
+    authorized: !opts.passive, passive: Boolean(opts.passive),
     // One command: local lab submits stored forms automatically;
     // authorized public targets still need explicit --submit-forms.
     submitForms: Boolean(opts['submit-forms']) || urls.every((u) => isLocalTarget(u)),
