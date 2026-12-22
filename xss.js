@@ -27,6 +27,8 @@ import { INJECTION_MODULES, getInjectionModule, analyzeInjections, validateAllLa
 import { scanUrls, formatFindingLine, isLocalTarget } from './src/scanner.js';
 import { diffReports, formatDiff } from './src/diff.js';
 import { toSarif } from './src/sarif.js';
+import { checkForUpdate, selfUpdate } from './src/update.js';
+import { spawn } from 'node:child_process';
 
 function parseArgs(argv) {
   const opts = { _: [] };
@@ -34,7 +36,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const key = a.slice(2);
-      if (['json', 'polyglot', 'no-color', 'help', 'injections', 'probes', 'authorized', 'passive', 'submit-forms', 'verify', 'headless', 'headed', 'no-verify', 'no-report', 'no-crawl', 'no-subdomains'].includes(key)) opts[key] = true;
+      if (['json', 'polyglot', 'no-color', 'help', 'injections', 'probes', 'authorized', 'passive', 'submit-forms', 'verify', 'headless', 'headed', 'no-verify', 'no-report', 'no-crawl', 'no-subdomains', 'no-update', 'check-update'].includes(key)) opts[key] = true;
       else opts[key] = argv[++i];
     } else opts._.push(a);
   }
@@ -232,8 +234,33 @@ async function runAutoscan(opts, c) {
   if (s.errors.length && s.total === 0) process.exitCode = 1;
 }
 
+async function autoUpdate(opts) {
+  if (opts['no-update'] || process.env.XSS_NO_UPDATE || process.env.XSS_UPDATED) return;
+  try {
+    const rootDir = new URL('.', import.meta.url).pathname;
+    const { current, latest, updateAvailable } = await checkForUpdate(rootDir);
+    if (!updateAvailable) return;
+    console.error(`Update available: v${current} -> v${latest}. Updating automatically...`);
+    console.error(await selfUpdate(rootDir));
+    const child = spawn(process.execPath, [new URL(import.meta.url).pathname, ...process.argv.slice(2)],
+      { stdio: 'inherit', env: { ...process.env, XSS_UPDATED: '1' } });
+    process.exit(await new Promise((resolve) => child.on('close', resolve)));
+  } catch (e) {
+    console.error(`Auto-update skipped: ${e.message}`);
+  }
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (opts._[0] === 'update' || opts['check-update']) {
+    const rootDir = new URL('.', import.meta.url).pathname;
+    const info = await checkForUpdate(rootDir);
+    console.log(`current v${info.current}, latest v${info.latest}`);
+    if (info.updateAvailable) { console.log(await selfUpdate(rootDir)); console.log('Updated. Re-run your command.'); }
+    else console.log('Already on the latest version.');
+    return;
+  }
+  await autoUpdate(opts);
   const cmd = opts._[0] ?? (opts.url ? 'autoscan' : 'help');
   const c = createPalette({ enabled: opts['no-color'] ? false : undefined });
 

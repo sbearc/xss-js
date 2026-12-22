@@ -50,6 +50,10 @@ export const SCAN_STATUSES = ['VULN', 'POTENTIAL', 'INFO'];
 const DANGEROUS_CONTEXTS = new Set(['html-text', 'html-attribute-unquoted', 'script-string',
   'script-code', 'url-attribute', 'event-handler-attribute', 'inside-tag']);
 
+export const TRAINING_HOSTS = ['xss-game.appspot.com', 'testphp.vulnweb.com', 'testasp.vulnweb.com'];
+export function isTrainingTarget(rawUrl) {
+  try { return TRAINING_HOSTS.includes(new URL(rawUrl).hostname); } catch { return false; }
+}
 export function isLocalTarget(rawUrl) {
   try {
     const { hostname } = new URL(rawUrl);
@@ -202,7 +206,8 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   if (!/^https?:$/.test(url.protocol)) throw new ToolkitError(`Only http/https/ws/wss URLs are supported: ${rawUrl}`, 'E_BAD_URL');
 
   const local = isLocalTarget(rawUrl);
-  const mode = passive ? 'passive' : (local || authorized) ? 'lab' : 'passive';
+  const training = isTrainingTarget(rawUrl);
+  const mode = passive ? 'passive' : (local || authorized || training) ? 'lab' : 'passive';
   const base = { url: rawUrl };
   const findings = [];
   const add = (f) => { const full = finding(base, f); findings.push(full); emit.onFinding?.(full); return full; };
@@ -210,7 +215,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
 
   progress('fetch', 5, mode === 'passive'
     ? 'passive mode (public target, no authorization): single GET, offline analysis only'
-    : `lab/authorized mode (${local ? 'local target' : '--authorized'}): inert marker checks enabled`);
+    : `lab/authorized mode (${local ? 'local target' : training ? 'public XSS training site, auto-authorized' : '--authorized'}): inert marker checks enabled`);
   const page = await fetchWithTimeout(rawUrl, { timeout, headers });
   if (!page.ok) {
     return {
@@ -872,7 +877,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
 export async function scanWebSocketTarget(rawUrl, opts = {}, emit = {}) {
   const { timeout = 10000, authorized = false, passive = false, headers = {} } = opts;
   const local = isLocalTarget(rawUrl.replace(/^ws/, 'http'));
-  const mode = passive ? 'passive' : (local || authorized) ? 'lab' : 'passive';
+  const mode = passive ? 'passive' : (local || authorized || isTrainingTarget(rawUrl)) ? 'lab' : 'passive';
   const findings = [];
   const add = (f) => { const full = finding({ url: rawUrl }, f); findings.push(full); emit.onFinding?.(full); return full; };
   emit.onProgress?.({ stage: 'ws', percent: 10, message: `websocket target mode=${mode}`, url: rawUrl });
@@ -931,7 +936,7 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
   // Blind lab collector: local-only, started for lab/authorized scans so a
   // stored plant can prove execution via callback to 127.0.0.1 only.
   let collector = null;
-  const anyLab = urls.some((u) => isLocalTarget(u)) || opts.authorized;
+  const anyLab = urls.some((u) => isLocalTarget(u) || isTrainingTarget(u)) || opts.authorized;
   if (anyLab && opts.blind !== false) {
     collector = createLocalCollector();
     const addr = await collector.listen(0);
