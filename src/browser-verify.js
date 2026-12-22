@@ -127,6 +127,12 @@ export function contextFixtures(marker) {
     { context: 'attribute-breakout', probe: `"><svg onload="${flag}">` },
     { context: 'textarea-breakout', probe: `</textarea><svg onload="${flag}">` },
     { context: 'title-breakout', probe: `</title><svg onload="${flag}">` },
+    { context: 'patt-details', probe: `<details/open/ontoggle="${flag}">` },
+    { context: 'patt-marquee', probe: `<marquee/onstart="${flag}">` },
+    { context: 'patt-iframe', probe: `<iframe/onload="${flag}">` },
+    { context: 'patt-video', probe: `<video><source onerror="${flag}">` },
+    { context: 'patt-uppercase', probe: `<SVG ONLOAD="${flag}">` },
+    { context: 'patt-data-uri', probe: `data:text/html,<script>${flag}</script>`, click: true },
   ];
 
   // Generated payload library: tag x event x mutation (flag-only execution)
