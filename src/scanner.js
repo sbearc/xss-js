@@ -1064,6 +1064,12 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
   const visited = new Set();
   const normalize = (u) => { const x = new URL(u); x.hash = ''; return x.href; };
   let frontier = urls.map((u) => ({ url: u, depth: 0 }));
+  if (crawl && first && !isLocalTarget(first)) {
+    const origin = new URL(first).origin;
+    for (const path of ['/login','/register','/signup','/search?q=test','/search?query=test','/?q=test','/?search=test','/api/','/api/docs','/docs','/blog','/about','/contact','/pricing','/features','/download','/app','/dashboard','/admin','/profile','/settings','/help','/support','/faq','/legal','/privacy','/terms','/marketplace','/dist','/sitemap.xml','/robots.txt']) {
+      frontier.push({ url: origin + path, depth: 1, priority: 2 });
+    }
+  }
   try {
     while (frontier.length && results.length < maxPages) {
       frontier.sort((a, b) => (a.priority ?? (a.url.includes('?') || a.url.includes('/frame') || /\/level\d/.test(a.url) ? 0 : 2))
