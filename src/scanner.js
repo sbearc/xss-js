@@ -787,7 +787,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
       const u = new URL(rawUrl); u.searchParams.set('xss_method_probe', marker);
       const res = await fetchWithTimeout(u.href, { timeout, headers, method,
         body: method === 'GET' || method === 'DELETE' ? null : JSON.stringify({ probe: marker }) });
-      if (res.ok && res.text.includes(marker)) add({
+      if (res.ok && res.text.includes(marker) && !res.text.includes(`xss_method_probe=${marker}`)) add({
         status: 'POTENTIAL', category: 'METHOD REFLECTION', severity: 'low', cwe: 'CWE-79',
         parameter: method, classification: 'POTENTIAL',
         title: `${method} reflection`,
