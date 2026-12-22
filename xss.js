@@ -178,8 +178,7 @@ async function runAutoscan(opts, c) {
       const width = 24;
       const filled = Math.round((percent / 100) * width);
       const bar = `[${'#'.repeat(filled)}${'-'.repeat(width - filled)}] ${String(percent).padStart(3)}% ${message}`;
-      if (progressStream.isTTY) progressStream.write(`\r${bar.slice(0, 100)}`.padEnd(104) + (percent === 100 ? '\n' : ''));
-      else progressStream.write(bar + '\n');
+      progressStream.write(bar.slice(0, 180) + '\n');
     },
     onFinding: (f) => {
       if (f.status === 'INFO' && !opts.verbose) return;

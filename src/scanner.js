@@ -229,7 +229,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   const html = page.text;
   const headerText = Object.entries(page.headers).map(([k, v]) => `${k}: ${v}`).join('\n');
 
-  progress('inventory', 20, 'mapping parameters, forms, hidden inputs, headers');
+  progress('inventory', 20, `testing ${rawUrl} params=[${[...url.searchParams.keys()].join(',') || '-'}]`);
   const urlInfo = analyzeUrl(rawUrl);
   const htmlInv = inventoryHtml(html);
   const getParams = urlInfo.query.map((p) => ({ name: p.name, value: p.value, source: 'query' }));
@@ -361,7 +361,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   }
 
   if (mode === 'lab') {
-    progress('marker-checks', 75, 'inert marker reflection checks (GET parameters)');
+    progress('marker-checks', 75, `marker checks ${rawUrl} params=[${params.map((x) => x.name).join(',') || '-'}]`);
     const candidates = [...getParams];
     htmlInv.forms.forEach((form, formIdx) => {
       if (form.method !== 'get') return;
@@ -936,7 +936,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     INFO: deduped.filter((f) => f.status === 'INFO').length,
     total: deduped.length,
   };
-  progress('done', 100, `scan complete: ${summary.total} findings`);
+  progress('done', 100, `done ${rawUrl}: ${summary.total} findings`);
   return {
     url: rawUrl, mode, local, authorized: Boolean(authorized), inventory, links, mined: allMined,
     engines: injection.engines, findings: deduped, summary,
