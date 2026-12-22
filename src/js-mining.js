@@ -14,6 +14,15 @@ export function mineJs(source, sourceUrl = '') {
   }
   const params = new Set();
   for (const m of source.matchAll(/[?&]([a-zA-Z_][\w-]*)=/g)) params.add(m[1]);
+  // FindSomething-style: parameter names read by the app itself
+  for (const m of source.matchAll(/(?:searchParams|URLSearchParams|params|query|req\.query|request\.query)\.(?:get|has)\(\s*['"]([a-zA-Z_][\w-]*)['"]/g)) params.add(m[1]);
+  for (const m of source.matchAll(/\.get\(\s*['"]([a-zA-Z_][\w-]*)['"]\s*\)/g)) { if (m[1].length > 1) params.add(m[1]); }
+  for (const m of source.matchAll(/(?:location\.search|window\.location)[^;]*?['"]([a-zA-Z_][\w-]*)['"]/g)) params.add(m[1]);
+  for (const m of source.matchAll(/\b(?:param|parameter|field|input)[s]?\s*[:=]\s*['"]([a-zA-Z_][\w-]*)['"]/gi)) params.add(m[1]);
+  // full URLs embedded in JS (FindSomething URL extraction)
+  for (const m of source.matchAll(/https?:\/\/[^'"`\s<>]+/g)) {
+    try { const u = new URL(m[0]); for (const k of u.searchParams.keys()) params.add(k); } catch {}
+  }
   const websockets = [...source.matchAll(/wss?:\/\/[^'"`\s]+|\/ws\b/g)].map((m) => m[0]);
   const sourceMap = source.match(/sourceMappingURL=([^\s'"]+)/)?.[1] ?? null;
   const secrets = [];
