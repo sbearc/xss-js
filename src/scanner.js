@@ -737,26 +737,6 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
       });
     }
   }
-  // Hidden parameter discovery (Arjun-style) + reflection char matrix (kxss-style)
-  if (mode === 'lab' && !siteCache.has(`hidden:${url.origin}`)) {
-    siteCache.add(`hidden:${url.origin}`);
-    const wordlist = ['q','query','search','keyword','term','s','id','uid','user_id','account','name','username','email','url','uri','link','redirect','redirect_uri','return','returnUrl','next','continue','callback','jsonp','debug','admin','test','preview','draft','page','p','file','filename','path','dir','folder','lang','locale','language','theme','color','title','desc','description','comment','message','msg','text','content','body','input','data','value','key','token','auth','session','ref','referer','source','target','view','mode','type','format','output','template','layout','share','invite','code','state','nonce','action','cmd','command','exec','include','load','open','download','upload','image','img','avatar','profile','bio','website','address','phone','city','country','zip','price','amount','qty','sort','order','filter','category','tag','slug','author','date','year','month','day','start','end','limit','offset','per_page','cursor','after','before','fields','expand','embed','raw','html','markdown','render','print','export','import','config','settings','option','flag','feature','beta','env','version','v','api_key','apikey','secret','password','pass','otp','pin','hash','sig','signature','checksum','nonce2','_','__','x','y','a','b','c','foo','bar','param','arg','var','item','product','order_id','invoice','ticket','room','channel','group','role','permission','status','level','step','stage','chapter','part','section','tab','panel','widget','component','module','plugin','hook','event','trigger','webhook','endpoint','host','domain','subdomain','origin','dest','destination','from','to','cc','bcc','subject','reply','forward','attachment','media','video','audio','document','doc','pdf','csv','json','xml','yaml','svg','icon','logo','banner','ad','campaign','utm_source','utm_medium','utm_campaign','gclid','fbclid','affiliate','partner','coupon','promo','discount','voucher','gift','reward','points','balance','wallet','payment','checkout','cart','wishlist','favorite','like','rating','review','feedback','support','help','faq','about','contact','login','logout','register','signup','signin','reset','verify','confirm','activate','deactivate','delete','remove','edit','update','create','add','new','save','submit','cancel','close','back','home','dashboard','settings2','account2','billing','invoice2','subscription','plan','upgrade','downgrade'];
-    const baseline = await fetchWithTimeout(rawUrl, { timeout, headers });
-    const found = [];
-    await pool(wordlist, 10, async (name) => {
-      const u = new URL(rawUrl); const marker = generateMarker('HEMKEL_HP');
-      u.searchParams.set(name, marker);
-      const res = await fetchWithTimeout(u.href, { timeout: Math.min(timeout, 3000), headers });
-      if (res.ok && res.text.includes(marker) && !baseline.text.includes(marker)) found.push(name);
-    });
-    if (found.length && found.length <= 20) add({ // >20 = SPA echoes whole query, not real params
-      status: 'POTENTIAL', category: 'HIDDEN PARAMETER', severity: 'medium', cwe: 'CWE-79',
-      title: 'Hidden parameter(s) reflect input',
-      evidence: `reflected hidden params: ${found.join(', ')} (Arjun-style wordlist, marker reflection)`,
-      reproducibleSteps: ['Set each hidden parameter to an inert marker and check reflection context.'],
-      remediation: 'Remove debug/hidden params in production; encode reflected values.',
-    });
-  }
   // Service worker + file-upload SVG + self/second-order surfaces
   if (/serviceWorker\.register/.test(html)) add({
     status: 'POTENTIAL', category: 'SERVICE WORKER', severity: 'medium', cwe: 'CWE-79',
@@ -1176,18 +1156,6 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
               if (epUrl.origin !== new URL(r.url).origin) continue;
               if (!visited.has(normalize(epUrl.href))) frontier.push({ url: epUrl.href, depth: batch[i].depth + 1, priority: 3 });
             } catch {}
-          }
-          // sequential path probing: /level1 -> /level2../level10
-          const seq = new URL(r.url).pathname.match(/^(.*\/(?:level|page|step|stage|chapter|part))(\d+)(\/?)$/i);
-          if (seq && batch[i].depth < crawlDepth) {
-            for (let n = Number(seq[2]) + 1; n <= Number(seq[2]) + 9; n++) {
-              const u = new URL(r.url); u.pathname = `${seq[1]}${n}${seq[3]}`; u.search = '';
-              if (!visited.has(normalize(u.href))) frontier.push({ url: u.href, depth: batch[i].depth + 1, priority: 1 });
-            }
-          }
-          if (/\/level\d+\/?$/.test(new URL(r.url).pathname)) {
-            const frame = new URL(r.url); frame.pathname = frame.pathname.replace(/\/?$/, '/frame');
-            if (!visited.has(normalize(frame.href))) frontier.push({ url: frame.href, depth: batch[i].depth + 1, priority: 0 });
           }
           for (const link of r.links ?? []) {
             if (!visited.has(normalize(link))) frontier.push({ url: link, depth: batch[i].depth + 1 });
