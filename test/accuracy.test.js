@@ -8,6 +8,10 @@ import {
 import { createVulnerableLab } from '../examples/vulnerable-lab.js';
 import { verifyWithBrowser } from '../src/browser-verify.js';
 import { scanTarget } from '../src/scanner.js';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+const run = promisify(execFile);
+const CLI = new URL('../xss.js', import.meta.url).pathname;
 
 const potentials = (text, url = 'http://127.0.0.1/?q=test') =>
   analyzeInjections({ text, url }).findings.filter((f) => f.status === 'potential');
@@ -176,5 +180,15 @@ test('scanner passive: no server-side probes, no VULN', async () => {
     const r = await scanTarget(`${base}/ssti?name=test`, { timeout: 5000, passive: true });
     assert.equal(r.summary.VULN, 0);
     assert.ok(!r.findings.some((f) => f.classification === 'CONFIRMED'));
+  });
+});
+
+test('one command runs everything: --url alone verifies + reports', async (t) => {
+  await withLab(async (base) => {
+    const { stdout, stderr } = await run('node', [CLI, '--url', `${base}/?q=test`, '--no-color'],
+      { env: { ...process.env, NO_COLOR: '1' }, timeout: 90000 });
+    if (/Chromium unavailable/.test(stdout)) return t.skip('Chromium unavailable');
+    assert.match(stdout, /classification=CONFIRMED/, 'browser verification must run without extra flags');
+    assert.match(stderr, /Reports: reports\/report\.json/);
   });
 });

@@ -32,7 +32,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const key = a.slice(2);
-      if (['json', 'polyglot', 'no-color', 'help', 'injections', 'probes', 'authorized', 'passive', 'submit-forms', 'verify', 'headless', 'headed'].includes(key)) opts[key] = true;
+      if (['json', 'polyglot', 'no-color', 'help', 'injections', 'probes', 'authorized', 'passive', 'submit-forms', 'verify', 'headless', 'headed', 'no-verify', 'no-report'].includes(key)) opts[key] = true;
       else opts[key] = argv[++i];
     } else opts._.push(a);
   }
@@ -41,24 +41,16 @@ function parseArgs(argv) {
 
 const HELP = `xss.js — Web Injection Research Toolkit (inert by default, local lab / authorized only)
 
-Quick start:
+Quick start — ONE command runs everything (detection + Chromium
+verification + evidence + JSON/HTML reports):
   node xss.js --url https://example.com
-                                      Automatic integrated scan. Public target = PASSIVE
-                                      (single GET + offline analysis, no payloads/callbacks,
-                                      findings capped at POTENTIAL). Localhost/lab or
-                                      --authorized enables inert-marker checks + verification
-                                      before any [VULN] label.
-  node xss.js --url http://127.0.0.1:3000/?q=test [--timeout 10000] [--concurrency 3]
-          [--format text|json|html] [--out report.html] [--authorized] [--passive]
-          [--submit-forms]            --submit-forms: also POST inert markers (lab only)
-          [--browser chromium] [--headless] [--verify] [--evidence-dir reports/evidence]
-                                      Playwright Chromium VERIFICATION engine (separate from
-                                      detection): CONFIRMED/POTENTIAL/FALSE POSITIVE from DOM,
-                                      sink tracking, console/network evidence. Lab/authorized
-                                      only; falls back to vm/static if Chromium unavailable.
-                                      Example: node xss.js --url http://127.0.0.1:31337/?q=test \
-                                        --browser chromium --headless --verify
-  node xss.js --help                  This help
+                                      Public target = PASSIVE automatically
+                                      (single GET + offline analysis, capped POTENTIAL).
+                                      Localhost/lab runs the full pipeline incl.
+                                      browser CONFIRMED/POTENTIAL/FALSE POSITIVE.
+                                      Add --authorized only for targets you are
+                                      explicitly authorized to test actively.
+                                      Opt-outs: --no-verify --no-report
 
 Commands:
   autoscan --url <url>[,<url>...]     Same automatic scan, explicit command form
@@ -148,10 +140,12 @@ async function runAutoscan(opts, c) {
     timeout, concurrency,
     authorized: Boolean(opts.authorized), passive: Boolean(opts.passive),
     submitForms: Boolean(opts['submit-forms']),
-    verify: Boolean(opts.verify || opts.browser),
-    browser: opts.browser ?? null,
+    // One command runs everything: detection + Chromium verification +
+    // evidence + reports are automatic. Opt out with --no-verify/--no-report.
+    verify: !opts['no-verify'],
+    browser: opts.browser ?? 'chromium',
     headless: !opts.headed,
-    evidenceDir: opts['evidence-dir'] ?? null,
+    evidenceDir: opts['evidence-dir'] ?? 'reports/evidence',
   }, {
     onProgress: ({ percent, message }) => {
       const width = 24;
@@ -174,6 +168,20 @@ async function runAutoscan(opts, c) {
   for (const e of result.summary.errors) console.error(c.red(`[ERROR] ${e.url} - ${e.error}`));
   const s = result.summary;
   const summaryLine = `Summary: targets=${s.targets} total=${s.total} VULN=${s.VULN} POTENTIAL=${s.POTENTIAL} INFO=${s.INFO} errors=${s.errors.length}`;
+  if (!opts.out && format === 'text' && !opts['no-report']) {
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir('reports', { recursive: true });
+    const reportShape = {
+      ...result, generatedAt: result.generatedAt,
+      evidenceRule: 'Passive for public targets without explicit authorization; CONFIRMED only after lab/authorized browser/server verification.',
+      reflections: [],
+      findings: result.findings.map((f) => ({ ...f, affectedParameter: f.parameter, category: `${f.category} — ${f.url}` })),
+      summary: { findingCount: s.total },
+    };
+    await writeFile('reports/report.json', toJson(result), 'utf8');
+    await writeFile('reports/report.html', toHtml(reportShape), 'utf8');
+    console.error(c.green('Reports: reports/report.json + reports/report.html (evidence: reports/evidence/)'));
+  }
   if (opts.out || format !== 'text') {
     const reportShape = {
       ...result, generatedAt: result.generatedAt,

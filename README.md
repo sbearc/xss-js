@@ -22,13 +22,26 @@ and authorized testing. Zero dependencies (Node ≥ 18).
   an authorized environment (your lab / in-scope test account), with the
   storing/reflecting request and render context captured.
 
-## Quick start
+## Quick start — one command
+
+```bash
+node xss.js --url https://example.com
+```
+
+That single command runs everything: inventory, all XSS categories, all 16
+injection modules, CSP/origin/reachability analysis, and — for localhost/lab
+targets (or `--authorized` targets you may test actively) — Playwright
+Chromium verification with CONFIRMED/POTENTIAL/FALSE POSITIVE classification,
+evidence in `reports/evidence/`, and reports in `reports/report.json` +
+`reports/report.html`. Public targets without authorization are passive-only
+automatically. Opt out with `--no-verify` / `--no-report`.
+
+## Advanced: individual modules
 
 ```bash
 node xss.js --url https://example.com   # automatic integrated scan (passive for public)
 node xss.js --url http://127.0.0.1:31337/?q=test   # local lab: inert checks + VULN verification
 node examples/vulnerable-lab.js 31337   # start the local vulnerable lab
-node xss.js --url http://127.0.0.1:31337/?q=test --browser chromium --headless --verify
 node xss.js --help
 node xss.js categories
 node xss.js category blind
@@ -56,6 +69,7 @@ npm test
 
 Colored output on TTY; `--no-color` or `NO_COLOR=1` disables. `--json` on
 most commands for scripting. Exit codes: `0` ok, `2` usage/IO error, `1` other.
+
 
 ## Architecture
 
