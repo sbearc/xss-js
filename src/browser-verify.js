@@ -686,7 +686,7 @@ export class BrowserVerifier {
             record({
               category: 'DOM XSS', classification: executed ? 'CONFIRMED' : obs.markerInHtml ? 'POTENTIAL' : 'FALSE POSITIVE',
               parameter: 'dom:input', url: rawUrl, proofType: executed ? 'execution' : 'none',
-              evidence: executed ? `Chromium: typed ${executedFixture} fixture into input, clicked, flag executed. Payload: ${execProbe(marker)}`
+              evidence: executed ? `Chromium: typed ${executedFixture} fixture into input, clicked, flag executed. Payload: ${execProbe(marker)} Popup PoC: <svg onload=alert('XSS')>`
                 : 'Chromium: input-fill probe did not execute',
               detail: { marker }, evidenceFiles: null,
             });
