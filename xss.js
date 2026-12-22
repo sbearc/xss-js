@@ -245,7 +245,7 @@ async function autoUpdate(opts) {
     const rootDir = fileURLToPath(new URL('.', import.meta.url));
     const { current, latest, updateAvailable } = await checkForUpdate(rootDir);
     if (!updateAvailable) return;
-    console.error(`Update available: v${current} -> v${latest}. Updating automatically...`);
+    console.error(`Update available (v${current}, new commit on GitHub). Updating automatically...`);
     console.error(await selfUpdate(rootDir));
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...process.argv.slice(2)],
       { stdio: 'inherit', env: { ...process.env, XSS_UPDATED: '1' } });
@@ -260,7 +260,7 @@ async function main() {
   if (opts._[0] === 'update' || opts['check-update']) {
     const rootDir = fileURLToPath(new URL('.', import.meta.url));
     const info = await checkForUpdate(rootDir);
-    console.log(`current v${info.current}, latest v${info.latest}`);
+    console.log(`current v${info.current} (${info.head.slice(0, 7)}), remote ${info.remoteHead.slice(0, 7)}`);
     if (info.updateAvailable) { console.log(await selfUpdate(rootDir)); console.log('Updated. Re-run your command.'); }
     else console.log('Already on the latest version.');
     return;
