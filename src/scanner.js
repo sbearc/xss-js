@@ -898,7 +898,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
         ...form, fields: htmlInv.fields.filter((f) => f.formIndex === formIdx),
       }));
       verification = await verifyWithBrowser(rawUrl,
-        { getParams: planParams, forms: planForms, submitForms, html, csp: cspValue, headers, collectorOrigin: blindCollector?.origin ?? null, websockets: allMined.websockets },
+        { getParams: planParams.slice(0, 8), forms: planForms, submitForms, html, csp: cspValue, headers, collectorOrigin: blindCollector?.origin ?? null, websockets: allMined.websockets },
         { headless, timeout, evidenceDir, executablePath: chromiumPath });
       if (!verification.available) {
         add({
