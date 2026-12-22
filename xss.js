@@ -174,7 +174,7 @@ async function runAutoscan(opts, c) {
     evidenceDir: opts['evidence-dir'] ?? 'reports/evidence',
   }, {
     onProgress: ({ percent, message }) => {
-      // live progress always: silent scan looks stuck
+      if (!opts.verbose && percent !== 20 && percent !== 100) return; // clean: start + done per target
       const width = 24;
       const filled = Math.round((percent / 100) * width);
       const bar = `[${'#'.repeat(filled)}${'-'.repeat(width - filled)}] ${String(percent).padStart(3)}% ${message}`;
