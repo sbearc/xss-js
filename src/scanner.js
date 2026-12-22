@@ -1003,6 +1003,8 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
   let frontier = urls.map((u) => ({ url: u, depth: 0 }));
   try {
     while (frontier.length && results.length < maxPages) {
+      frontier.sort((a, b) => (a.priority ?? (a.url.includes('?') || a.url.includes('/frame') ? 0 : 2))
+        - (b.priority ?? (b.url.includes('?') || b.url.includes('/frame') ? 0 : 2)));
       const batch = frontier.filter(({ url }) => !visited.has(normalize(url)))
         .slice(0, maxPages - results.length);
       frontier = [];
@@ -1026,7 +1028,7 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
             try {
               const epUrl = new URL(ep, r.url);
               if (epUrl.origin !== new URL(r.url).origin) continue;
-              if (!visited.has(normalize(epUrl.href))) frontier.push({ url: epUrl.href, depth: batch[i].depth + 1 });
+              if (!visited.has(normalize(epUrl.href))) frontier.push({ url: epUrl.href, depth: batch[i].depth + 1, priority: 3 });
             } catch {}
           }
           for (const link of r.links ?? []) {

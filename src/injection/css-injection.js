@@ -17,7 +17,7 @@ export default defineModule({
   ],
   sinks: [
     { name: 'style element content write', pattern: /createElement\(['"]style['"]\)|\.cssText\s*=|insertRule\s*\(/ },
-    { name: 'style attribute set from input', pattern: /setAttribute\(['"]style['"]|\.style\.\w+\s*=[^'"]/ },
+    { name: 'style attribute set from input', pattern: /setAttribute\(['"]style['"]|\.style\.\w+\s*=\s*[^'"\s]/ },
     { name: 'legacy CSS expression()', pattern: /expression\s*\(/i },
     { name: 'CSS url() with variable', pattern: /url\(\s*['"]?\s*\+|url\(\$\{/ },
     { name: '@import with variable', pattern: /@import\s+[^;]*\+|@import\s+url\(\$\{/ },
