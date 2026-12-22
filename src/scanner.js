@@ -676,7 +676,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
 
   add({ status: 'INFO', category: 'ENCODING', severity: 'info', cwe: 'CWE-79',
     title: 'Encoding analysis',
-    evidence: `urlEncoding=${describeEncoding(rawUrl).join(',') || 'plain'} survival=${JSON.stringify(survivalMatrix('<>"\'&', html.slice(0, 2000)))}`,
+    evidence: `urlEncoding=${(describeEncoding(rawUrl).layers?.join(',') || 'plain')} survival=${JSON.stringify(survivalMatrix('<>"\'&', html.slice(0, 2000)))}`,
     reproducibleSteps: ['Encoding survival matrix on response sample.'], remediation: 'No action.' });
   // All original XSS categories surface check
   const categorySurface = [
