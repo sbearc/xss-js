@@ -42,7 +42,7 @@ import { verifyWithBrowser } from './browser-verify.js';
 import { createLocalCollector } from './blind.js';
 import { mineJs } from './js-mining.js';
 import { analyzeJwt, findJwts } from './jwt.js';
-import { techFingerprint, parseRobots, parseSitemap, apiPathsFromUrls, subdomainsFromCt, waybackUrls } from './recon.js';
+import { techFingerprint, parseRobots, parseSitemap, apiPathsFromUrls, subdomainsFromCt, subdomainsFromWordlist, waybackUrls } from './recon.js';
 import { wsEchoCheck } from './ws-check.js';
 import {
   assessCsp, analyzeOriginValidation, sinkReachability, encodingDifferential,
@@ -983,11 +983,11 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
     const domain = new URL(first).hostname.replace(/^www\./, '');
     let subs = [];
     const waybackPromise = waybackUrls(domain).catch(() => null);
-    try { subs = await subdomainsFromCt(domain); } catch (e) {
+    try { subs = await subdomainsFromCt(domain); } catch (e) { subs = await subdomainsFromWordlist(domain).catch(() => []); if (!subs.length) {
       reconFindings.push({ url: first, status: 'INFO', category: 'SUBDOMAIN RECON', severity: 'info', cwe: 'CWE-200',
         title: 'Subdomain CT lookup failed', evidence: String(e.message).slice(0, 160),
         reproducibleSteps: ['Query crt.sh for the domain.'], remediation: 'No action.' });
-    }
+    } }
     if (subs.length) {
       reconFindings.push({ url: first, status: 'INFO', category: 'SUBDOMAIN RECON', severity: 'info', cwe: 'CWE-200',
         title: `${subs.length} subdomains from certificate transparency`,

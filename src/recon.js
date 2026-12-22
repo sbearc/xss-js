@@ -55,3 +55,14 @@ export async function waybackUrls(domain, fetchImpl = fetch) {
   const rows = await res.json();
   return rows.slice(1).map((r) => r[0]).filter(Boolean);
 }
+
+import { lookup } from 'node:dns/promises';
+const COMMON_SUBS = ['api', 'www', 'docs', 'app', 'dev', 'staging', 'admin', 'auth', 'ws', 'wss', 'graphql', 'cdn', 'static', 'mail', 'blog', 'support', 'status', 'beta', 'test', 'internal'];
+export async function subdomainsFromWordlist(domain) {
+  const found = [];
+  await Promise.all(COMMON_SUBS.map(async (sub) => {
+    const host = `${sub}.${domain}`;
+    try { await lookup(host); found.push(host); } catch {}
+  }));
+  return found.sort();
+}
