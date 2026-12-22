@@ -667,20 +667,26 @@ export class BrowserVerifier {
         const { page } = await this.openPage(context);
         try {
           await page.goto(rawUrl, { waitUntil: 'load' }).catch(() => {});
-          const inputs = await page.$$('input[type="text"], input:not([type]), textarea, input[type="search"]');
+          const inputs = await page.$$('input[type="text"], input:not([type]), textarea, input[type="search"], [contenteditable="true"]');
           if (inputs.length) {
-            for (const input of inputs.slice(0, 3)) {
-              await input.fill(execProbe(marker)).catch(() => {});
+            let executedFixture = null;
+            for (const fixture of contextFixtures(marker)) {
+              for (const input of inputs.slice(0, 3)) {
+                await input.fill(fixture.probe).catch(async () => { await input.evaluate((el, v) => { el.textContent = v; }, fixture.probe).catch(() => {}); });
+              }
+              const buttons = await page.$$('button, input[type="submit"]');
+              for (const b of buttons.slice(0, 3)) await b.click().catch(() => {});
+              await page.waitForTimeout(80);
+              const check = await observePage(page, marker);
+              if (check.executed) { executedFixture = fixture.context; break; }
             }
-            const buttons = await page.$$('button, input[type="submit"]');
-            for (const b of buttons.slice(0, 3)) await b.click().catch(() => {});
-            await page.waitForTimeout(300);
+            await page.waitForTimeout(100);
             const obs = await observePage(page, marker);
             const executed = obs.executed;
             record({
               category: 'DOM XSS', classification: executed ? 'CONFIRMED' : obs.markerInHtml ? 'POTENTIAL' : 'FALSE POSITIVE',
               parameter: 'dom:input', url: rawUrl, proofType: executed ? 'execution' : 'none',
-              evidence: executed ? 'Chromium: typed probe into input, clicked, flag executed (DOM XSS via innerHTML)'
+              evidence: executed ? `Chromium: typed ${executedFixture} fixture into input, clicked, flag executed (DOM XSS via innerHTML)`
                 : 'Chromium: input-fill probe did not execute',
               detail: { marker }, evidenceFiles: null,
             });
