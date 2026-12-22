@@ -174,11 +174,14 @@ async function runAutoscan(opts, c) {
     evidenceDir: opts['evidence-dir'] ?? 'reports/evidence',
   }, {
     onProgress: ({ percent, message }) => {
-      if (!opts.verbose && percent !== 20 && percent !== 100) return; // clean: start + done per target
-      const width = 24;
-      const filled = Math.round((percent / 100) * width);
-      const bar = `[${'#'.repeat(filled)}${'-'.repeat(width - filled)}] ${String(percent).padStart(3)}% ${message}`;
-      progressStream.write(bar.slice(0, 180) + '\n');
+      const frames = ['⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏'];
+      const frame = frames[Math.floor(Date.now() / 80) % frames.length];
+      const line = percent === 100 ? `✔ ${message}` : `${frame} ${message}`;
+      if (progressStream.isTTY && !opts.verbose) {
+        progressStream.write('\r' + line.slice(0, 160).padEnd(160) + (percent === 100 ? '\n' : ''));
+      } else if (percent === 20 || percent === 100 || opts.verbose) {
+        progressStream.write(line.slice(0, 180) + '\n');
+      }
     },
     onFinding: (f) => {
       if (f.status === 'INFO' && !opts.verbose) return;
