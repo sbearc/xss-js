@@ -20,7 +20,6 @@ export default defineModule({
     { name: 'fs read with input path', pattern: /readFile(?:Sync)?\s*\([^)]*(?:req|input|file|path|name)/ },
     { name: 'sendFile/download with input', pattern: /(?:sendFile|download)\s*\([^)]*(?:req|input|file|path)/ },
     { name: 'path join with input', pattern: /path\.join\s*\([^)]*(?:req|input|file|name)/ },
-    { name: 'traversal sequence in code/value', pattern: TRAVERSAL },
   ],
   sanitizers: [
     { name: 'canonicalize + prefix check', pattern: /realpath|resolve\s*\([^)]*\)\.startsWith|startsWith\(baseDir|basename\s*\(/ },
