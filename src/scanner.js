@@ -1139,6 +1139,10 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
               if (!visited.has(normalize(u.href))) frontier.push({ url: u.href, depth: batch[i].depth + 1, priority: 1 });
             }
           }
+          if (/\/level\d+\/?$/.test(new URL(r.url).pathname)) {
+            const frame = new URL(r.url); frame.pathname = frame.pathname.replace(/\/?$/, '/frame');
+            if (!visited.has(normalize(frame.href))) frontier.push({ url: frame.href, depth: batch[i].depth + 1, priority: 0 });
+          }
           for (const link of r.links ?? []) {
             if (!visited.has(normalize(link))) frontier.push({ url: link, depth: batch[i].depth + 1 });
           }
