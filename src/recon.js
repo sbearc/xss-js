@@ -10,7 +10,7 @@ export function parseCtEntries(entries, domain) {
   return [...subs].sort();
 }
 export async function subdomainsFromCt(domain, fetchImpl = fetch) {
-  const res = await fetchImpl(`https://crt.sh/?q=%25.${encodeURIComponent(domain)}&output=json`, { signal: AbortSignal.timeout(8000) });
+  const res = await fetchImpl(`https://crt.sh/?q=%25.${encodeURIComponent(domain)}&output=json`, { signal: AbortSignal.timeout(4000) });
   if (!res.ok) throw new Error(`crt.sh HTTP ${res.status}`);
   return parseCtEntries(await res.json(), domain);
 }
@@ -50,7 +50,7 @@ export function apiPathsFromUrls(urls) {
 }
 export async function waybackUrls(domain, fetchImpl = fetch) {
   const res = await fetchImpl(
-    `https://web.archive.org/cdx/search/cdx?url=${encodeURIComponent(domain)}/*&output=json&fl=original&collapse=urlkey&limit=200`, { signal: AbortSignal.timeout(8000) });
+    `https://web.archive.org/cdx/search/cdx?url=${encodeURIComponent(domain)}/*&output=json&fl=original&collapse=urlkey&limit=200`, { signal: AbortSignal.timeout(4000) });
   if (!res.ok) throw new Error(`wayback HTTP ${res.status}`);
   const rows = await res.json();
   return rows.slice(1).map((r) => r[0]).filter(Boolean);

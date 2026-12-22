@@ -25,7 +25,7 @@ export default defineModule({
     { name: 'JSON.stringify serializer', pattern: /JSON\.stringify\s*\(/ },
   ],
   detect: ({ sources }) => sources
-    .filter((s) => /\[\$?\w+\]/.test(s.name) || /^\{/.test(String(s.value).trim()))
+    .filter((s) => /\w+\[\$\w+\]/.test(s.name) || /^\{\s*"\$/.test(String(s.value).trim()))
     .map((s) => ({
       status: 'potential', title: 'Nested/operator-shaped parameter value',
       evidence: `${s.type}:${s.name} = ${String(s.value).slice(0, 80)}`,

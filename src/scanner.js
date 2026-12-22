@@ -194,7 +194,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     timeout = 10000, concurrency = 3, authorized = false, passive = false,
     submitForms = false, maxParams = 12,
     verify = false, browser = null, headless = true, evidenceDir = null, chromiumPath = null,
-    headers = {}, blindCollector = null,
+    headers = {}, blindCollector = null, siteCache = new Set(),
   } = opts;
   let url;
   try { url = new URL(rawUrl); } catch { throw new ToolkitError(`Invalid URL: ${rawUrl}`, 'E_BAD_URL'); }
@@ -536,7 +536,9 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
         if (jsRes.ok) mined.push(mineJs(jsRes.text, jsUrl.href));
       } catch {}
     }
-    // API resources: robots, sitemap, well-known, OpenAPI
+    // API resources: robots, sitemap, well-known, OpenAPI (once per origin)
+    if (!siteCache.has(`resources:${url.origin}`)) {
+    siteCache.add(`resources:${url.origin}`);
     for (const path of ['/robots.txt', '/sitemap.xml']) {
       const r = await fetchWithTimeout(new URL(path, rawUrl).href, { timeout, headers });
       if (!r.ok) continue;
@@ -560,6 +562,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
           break;
         }
       } catch {}
+    }
     }
   }
   for (const m of mined) {
@@ -679,7 +682,8 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   }
 
 
-  if (mode === 'lab' && submitForms) {
+  if (mode === 'lab' && submitForms && !siteCache.has(`exposure:${url.origin}`)) {
+    siteCache.add(`exposure:${url.origin}`);
     progress('exposure', 95, 'exposure checks (lab/authorized)');
     const exposures = [
       ['/.env', /(?:^|\n)[A-Z_]+=/, 'environment file readable'],
@@ -941,6 +945,7 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
   if (first && !isLocalTarget(first) && opts.subdomains !== false) {
     const domain = new URL(first).hostname.replace(/^www\./, '');
     let subs = [];
+    const waybackPromise = waybackUrls(domain).catch(() => null);
     try { subs = await subdomainsFromCt(domain); } catch (e) {
       reconFindings.push({ url: first, status: 'INFO', category: 'SUBDOMAIN RECON', severity: 'info', cwe: 'CWE-200',
         title: 'Subdomain CT lookup failed', evidence: String(e.message).slice(0, 160),
@@ -962,7 +967,8 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
       }
     }
     try {
-      const archived = await waybackUrls(domain);
+      const archived = await waybackPromise;
+      if (!archived) throw new Error('wayback unavailable');
       const apiPaths = apiPathsFromUrls(archived);
       if (apiPaths.length) reconFindings.push({ url: first, status: 'INFO', category: 'WAYBACK API RECON', severity: 'info', cwe: 'CWE-200',
         title: 'API paths from Wayback archive', evidence: apiPaths.slice(0, 15).join(', '),

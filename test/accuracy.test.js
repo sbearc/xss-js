@@ -192,3 +192,10 @@ test('one command runs everything: --url alone verifies + reports', async (t) =>
     assert.match(stderr, /Reports: reports\/report\.json/);
   });
 });
+
+test('json injection: plain path segments are not operator-shaped', async () => {
+  const { analyzeInjections } = await import('../src/injection/index.js');
+  const r = analyzeInjections({ text: '<html></html>', url: 'https://xss-game.appspot.com/level1/frame' });
+  const json = r.findings.filter((f) => f.category === 'JSON INJECTION' && f.status === 'potential');
+  assert.equal(json.length, 0, JSON.stringify(json));
+});
