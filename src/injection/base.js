@@ -36,7 +36,7 @@ import { stripComments, downgradeSeverity } from '../evidence.js';
 // Generic sanitizer/encoder signals: sink on same line => informational, not potential.
 const GENERIC_SANITIZER = /DOMPurify\.sanitize|sanitizeHtml|escapeHtml|escapeHTML|he\.encode|_\.escape|CSS\.escape|encodeURIComponent|rehype-sanitize|\besc\(/;
 // Constant-only sink calls carry no input: eval('1+1'), SQL concat of literals.
-const CONSTANT_SINK = /\beval\s*\(\s*(['"`])[^'"`]*\1\s*\)|(?:SELECT|INSERT|UPDATE|DELETE)[^;\n]*['"`]\s*\+\s*['"`][^'"`]*['"`]\s*[;)]/i;
+const CONSTANT_SINK = /\beval\s*\(\s*(['"`])[^'"`]*\1\s*\)|(?:SELECT|INSERT|UPDATE|DELETE)[^;\n]*['"`]\s*\+\s*['"`][^'"`]*['"`]\s*[;)]|\.cssText\s*=\s*(['"])[^'"]*\2/i;
 
 export const FINDING_STATUSES = ['confirmed', 'potential', 'informational'];
 
@@ -45,7 +45,7 @@ function lineHits(text, defs, kind) {
   String(text ?? '').split(/\r?\n/).forEach((line, i) => {
     for (const def of defs ?? []) {
       if (def.pattern.test(line)) {
-        hits.push({ kind, name: def.name, line: i + 1, code: line.trim().slice(0, 200), note: def.note });
+        hits.push({ kind, name: def.name, line: i + 1, code: line.trim().slice(0, 200), lineLength: line.length, note: def.note });
       }
     }
   });
@@ -117,12 +117,12 @@ export function defineModule(config) {
     // sink => informational; POTENTIAL severity is one level below the
     // category CONFIRMED severity (never raised on assumption).
     for (const sink of sinks) {
-      const linkedSource = sourceHits.find((s) => s.line === sink.line) ?? null; // same-line source->sink only
+      const linkedSource = (sink.lineLength ?? 0) <= 500 ? (sourceHits.find((s) => s.line === sink.line) ?? null) : null; // same-line source->sink only, never on minified mega-lines
       const missingRequiredContext = config.sinkRequires && !config.sinkRequires.test(text);
       const sanitizedLine = GENERIC_SANITIZER.test(sink.code)
         || sanitizers.some((s) => s.line === sink.line);
       const constantOnly = CONSTANT_SINK.test(sink.code);
-      if ((sanitizedLine || constantOnly || missingRequiredContext || (!linkedSource && !markerInText)) && !labConfirmed) {
+      if ((sanitizedLine || constantOnly || missingRequiredContext || (!linkedSource && !(markerInText && (sink.lineLength ?? 0) <= 500))) && !labConfirmed) {
         push({
           status: 'informational', severity: 'info',
           title: `${config.name} sink with ${sanitizedLine ? 'sanitizer on same line' : constantOnly ? 'constant-only input' : !linkedSource ? 'no linked input source' : 'no impact context'}: ${sink.name}`,

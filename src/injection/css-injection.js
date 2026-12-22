@@ -12,7 +12,7 @@ export default defineModule({
     { name: 'css custom property', pattern: /--[\w-]+\s*:/ },
   ],
   sources: [
-    { name: 'theme/color parameter', pattern: /theme|color|bg|font|css/i },
+    { name: 'theme/color parameter', pattern: /\b(?:theme|color|bg|font|css)\b/i },
     { name: 'query parameter', pattern: /req\.query|URLSearchParams|location\.search/ },
   ],
   sinks: [

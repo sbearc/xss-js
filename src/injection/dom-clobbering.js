@@ -23,7 +23,7 @@ export default defineModule({
     { name: 'clobberable id/name attribute', pattern: CLOBBERABLE },
     { name: 'global read without declaration', pattern: /\b(?:config|settings|options)\.(?:url|api|src|href)\b/ },
     { name: 'form named access', pattern: /document\.forms|form\.\w+\.value/ },
-    { name: 'anchor id shadowing', pattern: /<a[^>]+\bid\s*=\s*["']\w+["']/i },
+    { name: 'anchor id shadowing', pattern: /<a[^>]+\b(?:id|name)\s*=\s*["'](?:config|settings|options|user|admin|token|api|url|src|href|action|form|window|document|location|name|id|length|event|status|closed|origin|parent|top|self|frames|history|navigator|screen|innerWidth|innerHeight)["']/i },
   ],
   sanitizers: [
     { name: 'DOMPurify (id/name handling)', pattern: /DOMPurify\.sanitize/ },

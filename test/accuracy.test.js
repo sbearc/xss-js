@@ -39,6 +39,21 @@ test('FP regression: allowlist redirect, JSON spread, clobber form, HPP duplicat
   assert.ok(hpp.every((f) => f.status !== 'potential'), 'duplicate param alone must not be potential');
 });
 
+test('FP regression: cot.gg minified mega-line, constant cssText, plain id, absent SSTI probe', () => {
+  // Constant cssText safe-area probe: 'css' inside cssText is not a source.
+  assert.equal(potentials('<script>e.style.cssText="position:fixed;top:0;visibility:hidden";</script>')
+    .filter((f) => f.module === 'css-injection').length, 0);
+  // Plain layout id is not clobbering, even with innerHTML elsewhere.
+  assert.equal(potentials('<aside class="rail" id="rail"></aside><script>el.innerHTML = x;</script>')
+    .filter((f) => f.module === 'dom-clobbering').length, 0);
+  // Minified mega-line: source words and sink words co-occur by chance.
+  const mega = '<script>' + 'var id=1,search=2;'.repeat(40) + "db.query('SELECT * FROM u WHERE id=' + req.query.id);</script>";
+  assert.ok(mega.length > 500);
+  assert.equal(potentials(mega).filter((f) => f.module === 'sql-nosql-injection').length, 0);
+  // SSTI: delimiter absent because probe never reflected is not consumption.
+  assert.equal(classifySstiEvidence({ delimiterConsumed: false }).classification, 'FALSE POSITIVE');
+});
+
 test('true positives still detected, potential severity downgraded', () => {
   const html = potentials('<script>el.innerHTML = location.hash;</script>');
   assert.ok(html.some((f) => f.module === 'html-injection' && f.severity === 'low'));

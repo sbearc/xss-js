@@ -490,7 +490,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
       const evaluated = new RegExp(`\\b${expected}\\b`).test(sstiRes.text) && !sstiRes.text.includes(`${a}*${b}`);
       const cls = classifySstiEvidence({
         expressionEvaluated: evaluated, resultValue: evaluated ? expected : undefined, expectedValue: expected,
-        delimiterConsumed: !sstiRes.text.includes('{{'),
+        delimiterConsumed: sstiRes.text.includes(`${a}*${b}`) && !sstiRes.text.includes('{{'), // probe absent entirely (SPA shell ignoring param) is not consumption
       });
       if (cls.classification === 'CONFIRMED' || cls.classification === 'POTENTIAL') {
         add({

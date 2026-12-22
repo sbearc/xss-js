@@ -12,7 +12,7 @@ export default defineModule({
   ],
   sources: [
     { name: 'comment/profile field', pattern: /comment|bio|displayName|profile/i },
-    { name: 'query parameter', pattern: /req\.query|URLSearchParams|location\.search/ },
+    { name: 'query parameter', pattern: /req\.query|URLSearchParams|location\.(?:search|hash)/ },
   ],
   sinks: [
     { name: 'innerHTML assignment', pattern: /\.innerHTML\s*\+?=/ },
