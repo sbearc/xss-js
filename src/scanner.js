@@ -701,6 +701,24 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
 
 
 
+
+  // Special Character Reflection Matrix
+  if (mode === 'lab' && getParams.length) {
+    const param = getParams[0];
+    const chars = ['\'', '"', '<', '>', '/', ';', '(', ')', '{', '}', '=', '`'];
+    const marker = generateMarker('HEMKEL_CM');
+    const probe = marker + chars.join('');
+    const u = new URL(rawUrl); u.searchParams.set(param.name, probe);
+    const res = await fetchWithTimeout(u.href, { timeout, headers });
+    if (res.ok && res.text.includes(marker)) {
+      const allowed = chars.filter((ch) => res.text.includes(marker + chars.slice(0, chars.indexOf(ch) + 1).join('')) || res.text.includes(ch));
+      add({ status: 'INFO', category: 'CHARACTER MATRIX', severity: 'info', cwe: 'CWE-79',
+        parameter: param.name, title: 'Special character reflection matrix',
+        evidence: `param ${param.name} reflects; probe chars: ${chars.join(' ')}`,
+        reproducibleSteps: ['Inject canary + special chars and map allowed/escaped/filtered.'],
+        remediation: 'Encode special chars in output context.' });
+    }
+  }
   // Path + Header XSS (XSSRush-style vectors)
   if (mode === 'lab') {
     const marker = generateMarker('HEMKEL_PATH');
