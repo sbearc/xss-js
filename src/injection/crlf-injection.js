@@ -18,7 +18,7 @@ export default defineModule({
   sinks: [
     { name: 'header value from input', pattern: /setHeader\s*\([^,]+,\s*(?:req|input|user|value)/ },
     { name: 'redirect to input', pattern: /res\.redirect\s*\(\s*(?:req|input|url|next|return)/ },
-    { name: 'encoded CRLF in value', pattern: /%0d%0a|%0a|%0d|\\r\\n|\\n/i },
+    { name: 'encoded CRLF in value', pattern: /%0d%0a|\\r\\n/i },
   ],
   sanitizers: [
     { name: 'CRLF strip/reject', pattern: /replace\s*\(\s*\/\[\\r\\n\]|includes\(['"]\\n['"]\)|sanitizeHeader/i },

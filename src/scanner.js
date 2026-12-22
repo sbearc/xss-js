@@ -330,7 +330,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   }
 
   progress('injection-modules', 60, 'running 16 Web Injection modules + engine fingerprint');
-  const injection = analyzeInjections({ text: html, url: rawUrl, headers: headerText });
+  const injection = /\.js(\?|$)/i.test(rawUrl) ? { findings: [] } : analyzeInjections({ text: html, url: rawUrl, headers: headerText });
   const statusMap = { confirmed: 'POTENTIAL', potential: 'POTENTIAL', informational: 'INFO' };
   for (const f of injection.findings) {
     // Scan-level noise filter: sanitizer/CSP duplicates and context-only
