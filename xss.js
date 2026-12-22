@@ -124,10 +124,20 @@ async function injectionInput(opts) {
   return { text, url: opts.url ?? null, headers, marker: opts.marker ?? null };
 }
 
+async function dorkTargets(query) {
+  const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, { headers: { 'user-agent': 'Mozilla/5.0' } });
+  const html = await res.text();
+  let urls = [...html.matchAll(/uddg=([^&"]+)/g)].map((m) => decodeURIComponent(m[1])).filter((u) => /^https?:/.test(u));
+  if (!urls.length) {
+    const b = await fetch(`https://www.bing.com/search?q=${encodeURIComponent(query)}`, { headers: { 'user-agent': 'Mozilla/5.0' } }).then((r) => r.text()).catch(() => '');
+    urls = [...b.matchAll(/href="(https?:\/\/[^"]+)"/g)].map((m) => m[1]).filter((u) => !/bing|microsoft/.test(u));
+  }
+  console.error(`dork: ${query} -> ${urls.length} targets`);
+  return [...new Set(urls)].slice(0, 20).join(',');
+}
 async function runAutoscan(opts, c) {
-  const urls = String(requireValue(opts.url, '--url <url>', 'Example: node xss.js --url example.com'))
-    .split(',').map((u) => { u = u.trim(); return /^\w+:\/\//.test(u) ? u : `https://${u}`; }).join(',')
-    .split(',').map((u) => u.trim()).filter(Boolean);
+  const rawUrls = opts.dork ? await dorkTargets(String(opts.dork)) : String(requireValue(opts.url, '--url <url>', 'Example: node xss.js --url example.com'));
+  const urls = rawUrls.split(',').map((u) => { u = u.trim(); return /^\w+:\/\//.test(u) ? u : `https://${u}`; }).filter(Boolean);
   const timeout = Number(opts.timeout ?? 10000);
   const concurrency = Number(opts.concurrency ?? 20);
   if (!Number.isFinite(timeout) || timeout < 100) throw new ToolkitError(`Invalid --timeout ${opts.timeout} (ms, >=100)`, 'E_USAGE');
@@ -295,7 +305,7 @@ async function main() {
     return;
   }
   await autoUpdate(opts);
-  const cmd = opts._[0] ?? (opts.url ? 'autoscan' : 'help');
+  const cmd = opts._[0] ?? ((opts.url || opts.dork) ? 'autoscan' : 'help');
   const c = createPalette({ enabled: opts['no-color'] ? false : undefined });
 
   switch (cmd) {
