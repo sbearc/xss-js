@@ -125,7 +125,8 @@ async function injectionInput(opts) {
 }
 
 async function runAutoscan(opts, c) {
-  const urls = String(requireValue(opts.url, '--url <url>', 'Example: node xss.js --url https://example.com'))
+  const urls = String(requireValue(opts.url, '--url <url>', 'Example: node xss.js --url example.com'))
+    .split(',').map((u) => { u = u.trim(); return /^\w+:\/\//.test(u) ? u : `https://${u}`; }).join(',')
     .split(',').map((u) => u.trim()).filter(Boolean);
   const timeout = Number(opts.timeout ?? 10000);
   const concurrency = Number(opts.concurrency ?? 20);

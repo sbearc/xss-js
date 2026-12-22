@@ -669,34 +669,87 @@ export class BrowserVerifier {
         } finally { await page.close().catch(() => {}); }
       }
 
-      // --- DOM input-fill: type probe into text inputs, click buttons, check execution
+      // --- DOM input-fill: inject EVERY input column on the page (all
+      // frames, all text-like types, textarea, select, contenteditable),
+      // click EVERY button, check execution. No 3-input/3-button cap:
+      // a vulnerable 4th field behind a 4th button must still be found.
       {
         const marker = generateMarker('HEMKEL_DOMINPUT');
+        const INPUT_SELECTOR = 'input:not([type="hidden"]):not([type="submit"]):not([type="button"])'
+          + ':not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="image"])'
+          + ':not([type="reset"]), textarea, select, [contenteditable]:not([contenteditable="false"])';
+        const BUTTON_SELECTOR = 'button, input[type="submit"], input[type="button"], [role="button"]';
         const { page } = await this.openPage(context);
         try {
           await page.goto(rawUrl, { waitUntil: 'load' }).catch(() => {});
-          const inputs = await page.$$('input[type="text"], input:not([type]), textarea, input[type="search"], [contenteditable="true"]');
-          if (inputs.length) {
-            let executedFixture = null;
-            for (const fixture of contextFixtures(marker)) {
-              for (const input of inputs.slice(0, 3)) {
-                await input.fill(fixture.probe).catch(async () => { await input.evaluate((el, v) => { el.textContent = v; }, fixture.probe).catch(() => {}); });
+          const collect = async (selector) => {
+            const handles = [];
+            for (const frame of page.frames()) {
+              for (const h of await frame.$$(selector).catch(() => [])) handles.push(h);
+            }
+            return handles;
+          };
+          const describe = async (inputs) => Promise.all(inputs.map((input) => input.evaluate((el) => ({
+            tag: el.tagName.toLowerCase(),
+            type: el.getAttribute('type') || (el.isContentEditable ? 'contenteditable' : el.tagName.toLowerCase()),
+            name: el.getAttribute('name') || el.id || '(unnamed)',
+          })).catch(() => ({ tag: '?', type: '?', name: '(detached)' }))));
+          const inject = async (input, probe) => {
+            const filled = await input.fill(probe, { timeout: 1000 }).then(() => true).catch(() => false);
+            if (!filled) {
+              await input.evaluate((el, v) => {
+                if (el.tagName === 'SELECT') {
+                  const opt = document.createElement('option');
+                  opt.value = v; opt.textContent = v; el.appendChild(opt); el.value = v;
+                } else if (el.isContentEditable) el.textContent = v;
+                else {
+                  const setter = Object.getOwnPropertyDescriptor(
+                    el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value')?.set;
+                  if (setter) setter.call(el, v); else el.value = v;
+                }
+              }, probe).catch(() => {});
+            }
+            await input.evaluate((el) => {
+              for (const type of ['input', 'change', 'keyup']) {
+                el.dispatchEvent(new Event(type, { bubbles: true }));
               }
-              const buttons = await page.$$('button, input[type="submit"]');
-              for (const b of buttons.slice(0, 3)) await b.click().catch(() => {});
+            }).catch(() => {});
+          };
+          const executedAnywhere = async () => {
+            for (const frame of page.frames()) {
+              const hit = await frame.evaluate((m) => Array.isArray(window.__xssExec)
+                && window.__xssExec.includes(m), marker).catch(() => false);
+              if (hit) return true;
+            }
+            return false;
+          };
+          const firstInputs = await collect(INPUT_SELECTOR);
+          if (firstInputs.length) {
+            const inputFields = await describe(firstInputs);
+            let executedFixture = null;
+            let buttonsClicked = 0;
+            let fixturesTried = 0;
+            for (const fixture of contextFixtures(marker)) {
+              fixturesTried += 1;
+              // Re-query every round: clicks may navigate or re-render the DOM.
+              if (page.url() !== rawUrl) await page.goto(rawUrl, { waitUntil: 'load' }).catch(() => {});
+              for (const input of await collect(INPUT_SELECTOR)) await inject(input, fixture.probe);
+              for (const b of await collect(BUTTON_SELECTOR)) {
+                if (await b.click({ timeout: 1000 }).then(() => true).catch(() => false)) buttonsClicked += 1;
+              }
               await page.waitForTimeout(80);
-              const check = await observePage(page, marker);
-              if (check.executed) { executedFixture = fixture.context; break; }
+              if (await executedAnywhere()) { executedFixture = fixture.context; break; }
             }
             await page.waitForTimeout(100);
             const obs = await observePage(page, marker);
-            const executed = obs.executed;
+            const executed = obs.executed || Boolean(executedFixture);
             record({
               category: 'DOM XSS', classification: executed ? 'CONFIRMED' : obs.markerInHtml ? 'POTENTIAL' : 'FALSE POSITIVE',
               parameter: 'dom:input', url: rawUrl, proofType: executed ? 'execution' : 'none',
-              evidence: executed ? `Chromium: typed ${executedFixture} fixture into input, clicked, flag executed. Payload: ${execProbe(marker)} Popup PoC: <svg onload=alert('XSS')>`
-                : 'Chromium: input-fill probe did not execute',
-              detail: { marker }, evidenceFiles: null,
+              evidence: executed ? `Chromium: typed ${executedFixture} fixture into all ${inputFields.length} input columns, clicked, flag executed. Payload: ${execProbe(marker)} Popup PoC: <svg onload=alert('XSS')>`
+                : `Chromium: input-fill probe did not execute (${inputFields.length} input columns x ${fixturesTried} fixtures)`,
+              detail: { marker, inputsTested: inputFields.length, inputFields, buttonsClicked, fixturesTried },
+              evidenceFiles: null,
             });
           }
         } finally { await page.close().catch(() => {}); }
