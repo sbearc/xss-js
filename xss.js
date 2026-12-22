@@ -199,6 +199,8 @@ async function runAutoscan(opts, c) {
   for (const e of result.summary.errors) console.error(c.red(`[ERROR] ${e.url} - ${e.error}`));
   const s = result.summary;
   const summaryLine = `Summary: targets=${s.targets} total=${s.total} VULN=${s.VULN} POTENTIAL=${s.POTENTIAL} INFO=${s.INFO} errors=${s.errors.length}`;
+  const cats = [...new Set(result.findings.map((f) => f.category))];
+  console.error(c.gray(`Coverage: ${s.targets} targets, categories checked: ${cats.join(', ')}`));
   if (!opts.out && format === 'text' && !opts['no-report']) {
     const { mkdir, rm } = await import('node:fs/promises');
     await rm('reports', { recursive: true, force: true }); // new target: drop old reports
