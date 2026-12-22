@@ -707,7 +707,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
       const res = await fetchWithTimeout(u.href, { timeout: Math.min(timeout, 3000), headers });
       if (res.ok && res.text.includes(marker) && !baseline.text.includes(marker)) found.push(name);
     });
-    if (found.length) add({
+    if (found.length && found.length <= 20) add({ // >20 = SPA echoes whole query, not real params
       status: 'POTENTIAL', category: 'HIDDEN PARAMETER', severity: 'medium', cwe: 'CWE-79',
       title: 'Hidden parameter(s) reflect input',
       evidence: `reflected hidden params: ${found.join(', ')} (Arjun-style wordlist, marker reflection)`,
