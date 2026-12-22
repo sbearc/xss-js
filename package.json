@@ -14,7 +14,7 @@
     "test": "node --test"
   },
   "type": "module",
-  "version": "3.10.7",
+  "version": "3.10.8",
   "optionalDependencies": {
     "playwright-core": "^1.66.1"
   }
