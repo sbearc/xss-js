@@ -487,7 +487,8 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     const expected = a * b;
     const sstiRes = await fetchWithTimeout(probeUrl(`{{${a}*${b}}}`), { timeout, headers });
     if (sstiRes.ok) {
-      const evaluated = new RegExp(`\\b${expected}\\b`).test(sstiRes.text) && !sstiRes.text.includes(`${a}*${b}`);
+      const isText = /text|html|json|xml/.test(sstiRes.headers['content-type'] ?? '');
+      const evaluated = isText && new RegExp(`\\b${expected}\\b`).test(sstiRes.text) && !sstiRes.text.includes(`${a}*${b}`) && !new RegExp(`\\b${expected}\\b`).test(html);
       const cls = classifySstiEvidence({
         expressionEvaluated: evaluated, resultValue: evaluated ? expected : undefined, expectedValue: expected,
         delimiterConsumed: sstiRes.text.includes(`${a}*${b}`) && !sstiRes.text.includes('{{'), // probe absent entirely (SPA shell ignoring param) is not consumption
