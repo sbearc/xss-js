@@ -618,9 +618,13 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     });
     const acao = corsRes.headers['access-control-allow-origin'];
     const acac = corsRes.headers['access-control-allow-credentials'];
+    const cookieAuth = Boolean(corsRes.headers['set-cookie'] || page.headers['set-cookie']);
     if (acao === 'https://attacker.lab' && /true/i.test(acac ?? '')) add({
-      status: 'VULN', category: 'CORS', severity: 'high', cwe: 'CWE-942', classification: 'CONFIRMED',
-      title: 'CORS reflects arbitrary origin with credentials (CONFIRMED)',
+      status: cookieAuth ? 'VULN' : 'POTENTIAL', category: 'CORS',
+      severity: cookieAuth ? 'high' : 'medium', cwe: 'CWE-942',
+      classification: cookieAuth ? 'CONFIRMED' : 'POTENTIAL',
+      title: cookieAuth ? 'CORS reflects arbitrary origin with credentials + cookie auth (CONFIRMED)'
+        : 'CORS reflects arbitrary origin with credentials (no cookie auth observed; token APIs: low impact)',
       evidence: `Origin https://attacker.lab reflected in ACAO with Allow-Credentials: true; Vary=${corsRes.headers.vary ?? 'absent'}`,
       reproducibleSteps: ['Send request with foreign Origin header and inspect ACAO/ACAC/Vary.'],
       remediation: 'Allowlist exact origins; never reflect arbitrary Origin with credentials; Vary: Origin.',
@@ -864,7 +868,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   const links = [...new Set(rawLinks
     .map((m) => { try { return new URL(m, rawUrl).href; } catch { return null; } })
     .filter((u) => u && new URL(u).origin === url.origin
-      && !/\.(css|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|map)(\?|$)/i.test(u)))];
+      && !/\.(css|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|map|webp|mp4|webm|pdf|zip)(\?|$)/i.test(u)))];
   progress('dedup', 98, 'deduplicating findings');
   const deduped = dedupeFindings(findings);
   const summary = {

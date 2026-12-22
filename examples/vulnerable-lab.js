@@ -131,7 +131,7 @@ export function createVulnerableLab() {
       const origin = req.headers.origin ?? '';
       res.writeHead(200, {
         'content-type': 'text/html',
-        ...(origin ? { 'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true' } : {}),
+        ...(origin ? { 'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true', 'set-cookie': 'session=lab-cors; Path=/' } : {}),
       }).end('<html><body>cors lab</body></html>');
       return;
     }
