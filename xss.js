@@ -140,8 +140,13 @@ async function dorkTargets(query) {
 }
 async function githubSearchTargets(searchUrl) {
   const q = new URL(searchUrl).searchParams.get('q') ?? '';
-  const data = await fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&per_page=100&sort=updated&order=desc`, { headers: { 'user-agent': 'xss.js' } }).then((r) => r.json()).catch(() => ({}));
-  const urls = (data.items ?? []).map((r) => r.homepage).filter((u) => u && !u.includes('github.com'));
+  const urls = [];
+  for (let page = 1; page <= 50; page++) {
+    const data = await fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&per_page=100&page=${page}&sort=updated&order=desc`, { headers: { 'user-agent': 'xss.js' } }).then((r) => r.json()).catch(() => ({}));
+    if (!data.items?.length) break;
+    urls.push(...data.items.map((r) => r.homepage).filter((u) => u && !u.includes('github.com')));
+    console.error(`scraping github page ${page}/50 -> ${urls.length} web targets`);
+  }
   console.error(`github search: ${q} -> ${urls.length} targets`);
   console.error('=== DORKING RESULTS ===');
   urls.forEach((u) => console.error(`searching target on : ${u}`));
