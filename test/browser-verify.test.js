@@ -55,6 +55,22 @@ test('chromium verification: safe route = FALSE POSITIVE, css + stored confirmed
   });
 });
 
+test('reflection gate: non-reflected params skip fixture loop (no stuck scan)', async (t) => {
+  await withLab(async (lab, base) => {
+    const params = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((name) => ({ name }));
+    const started = Date.now();
+    const r = await verifyWithBrowser(`${base}/safe`, { getParams: params }, {});
+    if (!r.available) return t.skip(`Chromium unavailable: ${r.reason}`);
+    const reflected = r.records.filter((x) => x.category === 'REFLECTED XSS');
+    assert.equal(reflected.length, 8);
+    assert.ok(reflected.every((x) => x.classification === 'FALSE POSITIVE'
+      && /not reflected/.test(x.evidence) && x.detail.fixturesSkipped >= 73),
+      JSON.stringify(reflected.map((x) => x.evidence)));
+    assert.ok(Date.now() - started < 30000, '8 non-reflected params must not run 8x73 page loads');
+    assert.equal(r.browserClosed, true);
+  });
+});
+
 test('fallback when Chromium unavailable: no crash, no upgrade', async () => {
   const r = await verifyWithBrowser('http://127.0.0.1:1/', { getParams: [{ name: 'q' }] },
     { executablePath: '/nonexistent/chromium-binary' });

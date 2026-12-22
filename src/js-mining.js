@@ -1,6 +1,6 @@
 /** js-mining.js — endpoints/params/source maps/secrets (redacted) from JS. */
 const SECRET_PATTERNS = [
-  ['api-key', /\b(?:sk|pk|api[_-]?key)[-_][A-Za-z0-9-]{8,}/gi],
+  ['api-key', /\b(?:sk|pk|api[_-]?key)[-_][A-Za-z0-9-]{20,}/gi],
   ['aws-access-key', /\bAKIA[0-9A-Z]{16}\b/g],
   ['bearer-token', /\bBearer\s+[A-Za-z0-9._-]{16,}/g],
   ['private-key', /-----BEGIN (?:RSA |EC )?PRIVATE KEY-----/g],

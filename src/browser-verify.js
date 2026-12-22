@@ -343,10 +343,12 @@ export class BrowserVerifier {
         const testUrl = new URL(rawUrl);
         testUrl.searchParams.set(param.name, probe);
         const { page, capture } = await this.openPage(context);
+        let markerObs = null;
         try {
           await page.goto(testUrl.href, { waitUntil: 'load' }).catch(() => {});
           await page.waitForTimeout(250);
           const obs = await observePage(page, marker);
+          markerObs = obs;
           const sinkHit = obs.evidence.sinkWrites.some((w) => w.value.includes(marker));
           const htmlClassification = obs.elementParsed ? 'CONFIRMED' : 'FALSE POSITIVE';
           const evidence = {
@@ -372,6 +374,30 @@ export class BrowserVerifier {
             detail: evidence, evidenceFiles: saved, pocUrl: pocUrlFor(rawUrl, param.name),
           });
         } finally { await page.close().catch(() => {}); }
+
+        // Reflection gate: if the inert marker is nowhere in the live DOM,
+        // the parameter is not reflected in any context (html text, script
+        // string, attribute value, or sink write all leave the marker in
+        // outerHTML), so the 73-fixture loop cannot execute. Skipping it
+        // turns 8 params x 73 page loads per target into 8 loads — the
+        // compasscalendar "lama stuck" case. Reflected-but-escaped markers
+        // (markerInHtml true, elementParsed false) still run every fixture,
+        // because script-string/attribute breakout remains possible.
+        if (!markerObs?.markerInHtml) {
+          record({
+            category: 'REFLECTED XSS', classification: 'FALSE POSITIVE', parameter: `query:${param.name}`, url: rawUrl,
+            proofType: 'none',
+            evidence: 'Chromium: parameter not reflected in live DOM (marker absent); execution fixtures skipped, no XSS evidence',
+            detail: {
+              marker, parameter: `query:${param.name}`, proofType: 'none',
+              executed: false, elementParsed: false, markerInHtml: false,
+              fixturesSkipped: contextFixtures('x').length, csp: cspAssessment,
+              note: 'Non-reflected parameter: fixture loop skipped by reflection gate.',
+            },
+            evidenceFiles: null, pocUrl: pocUrlFor(rawUrl, param.name),
+          });
+          continue;
+        }
 
         // Execution-proof fixtures per context: XSS CONFIRMED only if the
         // harmless flag fires in one of html/script-string/template/
