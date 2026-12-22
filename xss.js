@@ -29,6 +29,7 @@ import { diffReports, formatDiff } from './src/diff.js';
 import { toSarif } from './src/sarif.js';
 import { checkForUpdate, selfUpdate } from './src/update.js';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 function parseArgs(argv) {
   const opts = { _: [] };
@@ -241,12 +242,12 @@ async function runAutoscan(opts, c) {
 async function autoUpdate(opts) {
   if (opts['no-update'] || process.env.XSS_NO_UPDATE || process.env.XSS_UPDATED) return;
   try {
-    const rootDir = new URL('.', import.meta.url).pathname;
+    const rootDir = fileURLToPath(new URL('.', import.meta.url));
     const { current, latest, updateAvailable } = await checkForUpdate(rootDir);
     if (!updateAvailable) return;
     console.error(`Update available: v${current} -> v${latest}. Updating automatically...`);
     console.error(await selfUpdate(rootDir));
-    const child = spawn(process.execPath, [new URL(import.meta.url).pathname, ...process.argv.slice(2)],
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...process.argv.slice(2)],
       { stdio: 'inherit', env: { ...process.env, XSS_UPDATED: '1' } });
     process.exit(await new Promise((resolve) => child.on('close', resolve)));
   } catch (e) {
@@ -257,7 +258,7 @@ async function autoUpdate(opts) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts._[0] === 'update' || opts['check-update']) {
-    const rootDir = new URL('.', import.meta.url).pathname;
+    const rootDir = fileURLToPath(new URL('.', import.meta.url));
     const info = await checkForUpdate(rootDir);
     console.log(`current v${info.current}, latest v${info.latest}`);
     if (info.updateAvailable) { console.log(await selfUpdate(rootDir)); console.log('Updated. Re-run your command.'); }
