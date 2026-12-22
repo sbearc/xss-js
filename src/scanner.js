@@ -846,9 +846,25 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     }
   }
 
-  const links = [...new Set([...html.matchAll(/href=["']([^"'#]+)["']/g)]
-    .map((m) => { try { return new URL(m[1], rawUrl).href; } catch { return null; } })
-    .filter((u) => u && new URL(u).origin === url.origin))];
+  const rawLinks = [
+    ...[...html.matchAll(/href=["']([^"'#]+)["']/g)].map((m) => m[1]),
+    ...[...html.matchAll(/<(?:iframe|frame)[^>]+src=["']([^"']+)["']/g)].map((m) => m[1]),
+  ];
+  // GET forms become crawl targets with a test value per field
+  htmlInv.forms.forEach((form, formIdx) => {
+    if (form.method !== 'get') return;
+    try {
+      const action = new URL(form.action === '(self)' ? rawUrl : form.action, rawUrl);
+      for (const field of htmlInv.fields.filter((f) => f.formIndex === formIdx)) {
+        if (field.name && field.name !== '(unnamed)') action.searchParams.set(field.name, 'test');
+      }
+      rawLinks.push(action.href);
+    } catch {}
+  });
+  const links = [...new Set(rawLinks
+    .map((m) => { try { return new URL(m, rawUrl).href; } catch { return null; } })
+    .filter((u) => u && new URL(u).origin === url.origin
+      && !/\.(css|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|map)(\?|$)/i.test(u)))];
   progress('dedup', 98, 'deduplicating findings');
   const deduped = dedupeFindings(findings);
   const summary = {
@@ -931,8 +947,8 @@ export async function scanWebSocketTarget(rawUrl, opts = {}, emit = {}) {
 
 export async function scanUrls(urls, opts = {}, emit = {}) {
   const crawl = opts.crawl !== false;
-  const crawlDepth = opts.crawlDepth ?? 2;
-  const maxPages = opts.maxPages ?? 10;
+  const crawlDepth = opts.crawlDepth ?? 3;
+  const maxPages = opts.maxPages ?? 25;
   // Blind lab collector: local-only, started for lab/authorized scans so a
   // stored plant can prove execution via callback to 127.0.0.1 only.
   let collector = null;

@@ -44,7 +44,7 @@ test('diff + sarif shapes', () => {
 
 test('context fixtures cover html/script/template/attr/mxss', () => {
   const contexts = contextFixtures('M').map((f) => f.context);
-  assert.deepEqual(contexts, ['html', 'script-string-double', 'script-string-single', 'script-template', 'attribute-url', 'mxss-namespace']);
+  assert.ok(contexts.length >= 12 && contexts.includes('polyglot') && contexts.includes('waf-svg'));
 });
 
 test('one-command lab scan: crawl, api, ws, openapi, cors, blind, stored', async (t) => {

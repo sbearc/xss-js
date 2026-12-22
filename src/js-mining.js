@@ -9,6 +9,9 @@ export function mineJs(source, sourceUrl = '') {
   const endpoints = new Set();
   for (const m of source.matchAll(/['"`](\/(?:api|graphql|v\d+)\/[^'"`\s]*)['"`]/g)) endpoints.add(m[1]);
   for (const m of source.matchAll(/(?:fetch|axios\.\w+)\(\s*['"`]([^'"`]+)['"`]/g)) endpoints.add(m[1]);
+  for (const m of source.matchAll(/['"`](\/[a-zA-Z0-9_\-./]{2,60})['"`]/g)) {
+    if (!/\.(css|png|jpg|svg|ico|woff2?|map)$/.test(m[1])) endpoints.add(m[1]);
+  }
   const params = new Set();
   for (const m of source.matchAll(/[?&]([a-zA-Z_][\w-]*)=/g)) params.add(m[1]);
   const websockets = [...source.matchAll(/wss?:\/\/[^'"`\s]+|\/ws\b/g)].map((m) => m[0]);
