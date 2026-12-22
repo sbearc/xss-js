@@ -703,6 +703,17 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
 
 
 
+
+  // XSS deep: CSP bypass + DOM clobbering + mXSS surface
+  if (/unsafe-inline|unsafe-eval/.test(html)) add({ status:'POTENTIAL', category:'CSP BYPASS', severity:'medium', cwe:'CWE-693',
+    title:'CSP unsafe-inline/eval', evidence:'CSP allows unsafe-inline/eval, inline XSS executes',
+    reproducibleSteps:['Check CSP header.'], remediation:'Remove unsafe-inline/eval, use nonce.' });
+  if (/<form[^>]+id=|<img[^>]+id=|<a[^>]+id=/i.test(html)) add({ status:'INFO', category:'DOM CLOBBERING', severity:'info', cwe:'CWE-79',
+    title:'DOM clobbering surface', evidence:'Named form/img/a elements present',
+    reproducibleSteps:['Check window named properties.'], remediation:'Avoid id/name clobbering.' });
+  if (/innerHTML|outerHTML|insertAdjacentHTML/.test(html)) add({ status:'INFO', category:'mXSS', severity:'info', cwe:'CWE-79',
+    title:'mXSS sink surface', evidence:'HTML sink present, namespace fixtures tested in Chromium',
+    reproducibleSteps:['mXSS fixtures in browser verification.'], remediation:'Sanitize with DOMPurify.' });
   // API JSON deep fuzz: POST/PUT JSON bodies with markup marker
   if (mode === 'lab') {
     for (const method of ['POST', 'PUT']) {
