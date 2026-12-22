@@ -139,6 +139,7 @@ async function dorkTargets(query) {
 }
 async function runAutoscan(opts, c) {
   const rawUrls = opts.dork ? await dorkTargets(String(opts.dork)) : String(requireValue(opts.url, '--url <url>', 'Example: node xss.js --url example.com'));
+  if (opts.dork && !rawUrls) throw new ToolkitError('Dork returned 0 targets (engines blocked). Try another query.', 'E_DORK');
   const urls = rawUrls.split(',').map((u) => { u = u.trim(); return /^\w+:\/\//.test(u) ? u : `https://${u}`; }).filter(Boolean);
   const timeout = Number(opts.timeout ?? 10000);
   const concurrency = Number(opts.concurrency ?? 20);
