@@ -628,6 +628,32 @@ export class BrowserVerifier {
         } finally { await page.close().catch(() => {}); }
       }
 
+
+      // --- Prototype Pollution: __proto__ query -> Object.prototype check + cleanup
+      {
+        const marker = generateMarker('HEMKEL_PP');
+        const testUrl = new URL(rawUrl);
+        testUrl.searchParams.set('__proto__[xssMarker]', marker);
+        testUrl.searchParams.set('constructor[prototype][xssMarker]', marker);
+        const { page } = await this.openPage(context);
+        try {
+          await page.goto(testUrl.href, { waitUntil: 'load' }).catch(() => {});
+          await page.waitForTimeout(200);
+          const polluted = await page.evaluate((m) => {
+            const hit = ({}).xssMarker === m;
+            try { delete Object.prototype.xssMarker; } catch {}
+            return hit;
+          }, marker).catch(() => false);
+          record({
+            category: 'PROTOTYPE POLLUTION', classification: polluted ? 'CONFIRMED' : 'FALSE POSITIVE',
+            parameter: 'query:__proto__', url: rawUrl, proofType: polluted ? 'execution' : 'none',
+            evidence: polluted
+              ? 'Chromium: ({}).xssMarker === marker after __proto__ query; Object.prototype polluted (cleaned up)'
+              : 'Chromium: Object.prototype not polluted by __proto__ query',
+            detail: { marker, url: testUrl.href }, evidenceFiles: null,
+          });
+        } finally { await page.close().catch(() => {}); }
+      }
       // --- Stored XSS: only with explicit form submission (lab/authorized)
       if (plan.submitForms) {
         for (const form of (plan.forms ?? []).filter((f) => f.method === 'post').slice(0, 3)) {
