@@ -676,9 +676,9 @@ export class BrowserVerifier {
             for (const b of buttons.slice(0, 3)) await b.click().catch(() => {});
             await page.waitForTimeout(300);
             const obs = await observePage(page, marker);
-            const executed = obs.execMarkers.includes(marker);
+            const executed = obs.executed;
             record({
-              category: 'DOM XSS', classification: executed ? 'CONFIRMED' : obs.markerInDom ? 'POTENTIAL' : 'FALSE POSITIVE',
+              category: 'DOM XSS', classification: executed ? 'CONFIRMED' : obs.markerInHtml ? 'POTENTIAL' : 'FALSE POSITIVE',
               parameter: 'dom:input', url: rawUrl, proofType: executed ? 'execution' : 'none',
               evidence: executed ? 'Chromium: typed probe into input, clicked, flag executed (DOM XSS via innerHTML)'
                 : 'Chromium: input-fill probe did not execute',
