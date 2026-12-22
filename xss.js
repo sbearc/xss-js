@@ -140,7 +140,7 @@ async function dorkTargets(query) {
 }
 async function githubSearchTargets(searchUrl) {
   const q = new URL(searchUrl).searchParams.get('q') ?? '';
-  const data = await fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&per_page=20`, { headers: { 'user-agent': 'xss.js' } }).then((r) => r.json()).catch(() => ({}));
+  const data = await fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&per_page=20&sort=updated&order=desc`, { headers: { 'user-agent': 'xss.js' } }).then((r) => r.json()).catch(() => ({}));
   const urls = (data.items ?? []).map((r) => r.homepage).filter((u) => u && !u.includes('github.com'));
   console.error(`github search: ${q} -> ${urls.length} targets`);
   console.error('=== DORKING RESULTS ===');
