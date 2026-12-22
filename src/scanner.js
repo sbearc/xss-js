@@ -1075,7 +1075,6 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
   const visited = new Set();
   const normalize = (u) => { const x = new URL(u); x.hash = ''; return x.href; };
   let frontier = urls.map((u) => ({ url: u, depth: 0 }));
-  }
   try {
     while (frontier.length && results.length < maxPages) {
       frontier.sort((a, b) => (a.priority ?? (a.url.includes('?') || a.url.includes('/frame') || /\/level\d/.test(a.url) ? 0 : 2))
