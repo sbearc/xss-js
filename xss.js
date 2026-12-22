@@ -217,10 +217,10 @@ async function runAutoscan(opts, c) {
   const summaryLine = `Summary: targets=${s.targets} total=${s.total} VULN=${s.VULN} POTENTIAL=${s.POTENTIAL} INFO=${s.INFO} errors=${s.errors.length}`;
   const cats = ['REFLECTED','DOM','POSTMESSAGE','STORED','BLIND','mXSS','CSTI','HTML','CSS','SVG','MARKDOWN','SSTI','SQLI','CORS','CACHE','EXPOSURE','GRAPHQL','JWT','WEBSOCKET','UPLOAD-SVG','SERVICE-WORKER','HIDDEN-PARAM','SUBDOMAIN','JS-MINING','CLICKJACKING','CSP','COOKIE'];
   console.error(c.gray(`Coverage: ${s.targets} targets, categories checked: ${cats.join(', ')}`));
-  console.error(c.gray('Chain: crawl -> subdomain/JS/API mining -> params -> 79 fixtures Chromium execute -> CONFIRMED/POTENTIAL -> PoC link -> reports'));
+  console.error(c.gray('Chain: crawl -> subdomain/JS/API mining -> params -> 97 fixtures Chromium execute -> CONFIRMED/POTENTIAL -> PoC link -> reports'));
   if (!opts.out && format === 'text' && !opts['no-report']) {
     const { mkdir, rm } = await import('node:fs/promises');
-    await rm('reports', { recursive: true, force: true }); // new target: drop old reports
+    await rm('reports', { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
     await mkdir('reports', { recursive: true });
     const reportShape = {
       ...result, generatedAt: result.generatedAt,

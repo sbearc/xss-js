@@ -1078,7 +1078,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   const links = [...new Set(rawLinks
     .map((m) => { try { return new URL(m, rawUrl).href; } catch { return null; } })
     .filter((u) => u && new URL(u).origin === url.origin
-      && !/\.(css|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|map|webp|mp4|webm|pdf|zip)(\?|$)/i.test(u)))];
+      && !/\.(css|js|mjs|json|webmanifest|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|map|webp|mp4|webm|pdf|zip)(\?|$)/i.test(u)))];
   progress('dedup', 98, 'deduplicating findings');
   const deduped = dedupeFindings(findings);
   const summary = {
