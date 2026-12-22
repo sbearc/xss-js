@@ -201,7 +201,7 @@ async function runAutoscan(opts, c) {
         console.log(c.green(`  [+] Payload    : ${f.evidence}`));
         console.log(c.green(`  [+] Request    : ${f.url}`));
       } else console.log(color(formatFindingLine(f)));
-      if (f.pocUrl && f.status === 'VULN') console.log(c.cyan(`       PoC (click): ${f.pocUrl}`));
+      if (f.pocUrl && f.status === 'VULN') console.log(c.cyan(`       PoC (click): \x1b]8;;${f.pocUrl}\x07${f.pocUrl}\x1b]8;;\x07`));
       if (f.status === 'VULN') console.log(c.gray(`       Confidence: ${f.classification === 'CONFIRMED' ? '10.00' : '6.40'} | Severity: ${String(f.severity).toUpperCase()}`));
       if (opts.verbose) {
         console.log(c.gray(`       param=${f.parameter ?? '-'} severity=${f.severity} ${f.cwe}${f.classification ? ` classification=${f.classification}` : ''} | ${f.title}`));
