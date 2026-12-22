@@ -660,6 +660,33 @@ export class BrowserVerifier {
           });
         } finally { await page.close().catch(() => {}); }
       }
+
+      // --- DOM input-fill: type probe into text inputs, click buttons, check execution
+      {
+        const marker = generateMarker('HEMKEL_DOMINPUT');
+        const { page } = await this.openPage(context);
+        try {
+          await page.goto(rawUrl, { waitUntil: 'load' }).catch(() => {});
+          const inputs = await page.$$('input[type="text"], input:not([type]), textarea, input[type="search"]');
+          if (inputs.length) {
+            for (const input of inputs.slice(0, 3)) {
+              await input.fill(execProbe(marker)).catch(() => {});
+            }
+            const buttons = await page.$$('button, input[type="submit"]');
+            for (const b of buttons.slice(0, 3)) await b.click().catch(() => {});
+            await page.waitForTimeout(300);
+            const obs = await observePage(page, marker);
+            const executed = obs.execMarkers.includes(marker);
+            record({
+              category: 'DOM XSS', classification: executed ? 'CONFIRMED' : obs.markerInDom ? 'POTENTIAL' : 'FALSE POSITIVE',
+              parameter: 'dom:input', url: rawUrl, proofType: executed ? 'execution' : 'none',
+              evidence: executed ? 'Chromium: typed probe into input, clicked, flag executed (DOM XSS via innerHTML)'
+                : 'Chromium: input-fill probe did not execute',
+              detail: { marker }, evidenceFiles: null,
+            });
+          }
+        } finally { await page.close().catch(() => {}); }
+      }
       // --- Stored XSS: only with explicit form submission (lab/authorized)
       if (plan.submitForms) {
         for (const form of (plan.forms ?? []).filter((f) => f.method === 'post').slice(0, 3)) {
