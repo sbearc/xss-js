@@ -698,6 +698,24 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     remediation: 'No action.' });
 
 
+
+  // HTTP methods GET POST PUT DELETE reflection test
+  if (mode === 'lab') {
+    for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
+      const marker = generateMarker('HEMKEL_METHOD');
+      const u = new URL(rawUrl); u.searchParams.set('xss_method_probe', marker);
+      const res = await fetchWithTimeout(u.href, { timeout, headers, method,
+        body: method === 'GET' || method === 'DELETE' ? null : JSON.stringify({ probe: marker }) });
+      if (res.ok && res.text.includes(marker)) add({
+        status: 'POTENTIAL', category: 'METHOD REFLECTION', severity: 'low', cwe: 'CWE-79',
+        parameter: method, classification: 'POTENTIAL',
+        title: `${method} reflection`,
+        evidence: `${method} ${u.pathname} reflected marker ${marker} status=${res.status}`,
+        reproducibleSteps: [`Send ${method} with inert marker and check reflection context.`],
+        remediation: 'Encode reflected values in all method handlers.',
+      });
+    }
+  }
   // Open redirect chain execution
   if (mode === 'lab') {
     const redirectParams = getParams.filter((p) => /redirect|return|next|url|continue|dest|target|goto/i.test(p.name));
