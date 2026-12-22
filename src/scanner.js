@@ -119,7 +119,7 @@ function finding(base, f) {
     status: f.status, category: f.category, title: f.title, url: base.url,
     parameter: f.parameter ?? null, severity: f.severity ?? 'info', cwe: f.cwe ?? 'CWE-79',
     evidence: f.evidence, reproducibleSteps: f.reproducibleSteps, remediation: f.remediation,
-    classification: f.classification ?? null, verification: f.verification ?? null,
+    classification: f.classification ?? null, verification: f.verification ?? null, pocUrl: f.pocUrl ?? null,
   };
 }
 
@@ -826,7 +826,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
           add({
             status: rec.classification === 'CONFIRMED' ? 'VULN' : rec.classification === 'POTENTIAL' ? 'POTENTIAL' : 'INFO',
             category: rec.category, severity: rec.severity ?? severityFor(rec.category, rec.classification), cwe: taxonomyFor(rec.category).cwe,
-            parameter: rec.parameter, classification: rec.classification,
+            parameter: rec.parameter, classification: rec.classification, pocUrl: rec.pocUrl ?? null,
             title: `${rec.category} ${rec.classification} by Chromium verification`,
             evidence: rec.evidence,
             verification: {

@@ -94,6 +94,12 @@ window.__xssEvidence = { sinkWrites: [], mutations: [], messages: [], listeners:
 })();
 `;
 
+export function pocUrlFor(rawUrl, paramName) {
+  const u = new URL(rawUrl);
+  u.searchParams.set(paramName, `<script>alert('XSS')</script>`);
+  return u.href;
+}
+
 function markerProbe(marker) {
   return `<span data-xss-marker="${marker}">${marker}</span>`;
 }
@@ -304,7 +310,7 @@ export class BrowserVerifier {
             evidence: obs.elementParsed
               ? `Chromium DOM: inert marker parsed as <${obs.elementTag} data-xss-marker> element${sinkHit ? ' via recorded sink write' : ''}; mutations=${obs.evidence.mutations.length}`
               : 'Chromium DOM: marker not parsed as element (absent/escaped text only)',
-            detail: evidence, evidenceFiles: saved,
+            detail: evidence, evidenceFiles: saved, pocUrl: pocUrlFor(rawUrl, param.name),
           });
         } finally { await page.close().catch(() => {}); }
 
@@ -365,7 +371,7 @@ export class BrowserVerifier {
             : obs.elementParsed
               ? `Chromium: markup parsed but script execution blocked/unproven${cspAssessment.blocksInlineScript ? ' (CSP blocks inline handlers)' : ''} — not XSS-confirmed`
               : 'Chromium: execution fixtures not parsed in any context (absent/escaped)',
-          detail: evidence, evidenceFiles: saved,
+          detail: evidence, evidenceFiles: saved, pocUrl: pocUrlFor(rawUrl, param.name),
         });
         await best.page.close().catch(() => {});
       }

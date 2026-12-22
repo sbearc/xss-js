@@ -36,7 +36,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const key = a.slice(2);
-      if (['json', 'polyglot', 'no-color', 'help', 'injections', 'probes', 'authorized', 'passive', 'submit-forms', 'verify', 'headless', 'headed', 'no-verify', 'no-report', 'no-crawl', 'no-subdomains', 'no-update', 'check-update'].includes(key)) opts[key] = true;
+      if (['json', 'polyglot', 'no-color', 'help', 'injections', 'probes', 'authorized', 'passive', 'submit-forms', 'verify', 'headless', 'headed', 'no-verify', 'no-report', 'no-crawl', 'no-subdomains', 'no-update', 'check-update', 'verbose'].includes(key)) opts[key] = true;
       else opts[key] = argv[++i];
     } else opts._.push(a);
   }
@@ -173,20 +173,24 @@ async function runAutoscan(opts, c) {
     evidenceDir: opts['evidence-dir'] ?? 'reports/evidence',
   }, {
     onProgress: ({ percent, message }) => {
+      if (!progressStream.isTTY && !opts.verbose) return; // simple output
       const width = 24;
       const filled = Math.round((percent / 100) * width);
       const bar = `[${'#'.repeat(filled)}${'-'.repeat(width - filled)}] ${String(percent).padStart(3)}% ${message}`;
-      if (progressStream.isTTY) progressStream.write(`\r${bar}`.padEnd(110) + (percent === 100 ? '\n' : ''));
+      if (progressStream.isTTY) progressStream.write(`\r${bar.slice(0, 100)}`.padEnd(104) + (percent === 100 ? '\n' : ''));
       else progressStream.write(bar + '\n');
     },
     onFinding: (f) => {
       if (!textMode) return;
       const color = f.status === 'VULN' ? c.red : f.status === 'POTENTIAL' ? c.yellow : c.gray;
-      if (process.stdout.isTTY) process.stdout.write('\r' + ' '.repeat(110) + '\r');
+      if (process.stdout.isTTY) process.stdout.write('\r' + ' '.repeat(104) + '\r');
       console.log(color(formatFindingLine(f)));
-      console.log(c.gray(`       param=${f.parameter ?? '-'} severity=${f.severity} ${f.cwe}${f.classification ? ` classification=${f.classification}` : ''} | ${f.title}`));
-      console.log(c.gray(`       repro: ${f.reproducibleSteps[0]}`));
-      console.log(c.blue(`       fix: ${f.remediation}`));
+      if (f.pocUrl && f.status === 'VULN') console.log(c.cyan(`       PoC (click): ${f.pocUrl}`));
+      if (opts.verbose) {
+        console.log(c.gray(`       param=${f.parameter ?? '-'} severity=${f.severity} ${f.cwe}${f.classification ? ` classification=${f.classification}` : ''} | ${f.title}`));
+        console.log(c.gray(`       repro: ${f.reproducibleSteps[0]}`));
+        console.log(c.blue(`       fix: ${f.remediation}`));
+      }
     },
   });
 
