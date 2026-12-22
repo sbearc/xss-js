@@ -910,6 +910,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
         });
       } else {
         const confirmedCats = new Set(verification.records.filter((r) => r.classification === 'CONFIRMED').map((r) => r.category));
+        progress('executed', 99, `executed in Chromium: ${[...new Set(verification.records.map((r) => r.category))].join(', ') || 'none'}`);
         // Browser evidence supersedes HTTP/static candidates for the same category.
         for (let i = findings.length - 1; i >= 0; i--) {
           if (confirmedCats.has(findings[i].category) && findings[i].status !== 'INFO') findings.splice(i, 1);
