@@ -201,7 +201,7 @@ async function runAutoscan(opts, c) {
   for (const e of result.summary.errors) console.error(c.red(`[ERROR] ${e.url} - ${e.error}`));
   const s = result.summary;
   const summaryLine = `Summary: targets=${s.targets} total=${s.total} VULN=${s.VULN} POTENTIAL=${s.POTENTIAL} INFO=${s.INFO} errors=${s.errors.length}`;
-  const cats = [...new Set(result.findings.map((f) => f.category))];
+  const cats = ['REFLECTED','DOM','POSTMESSAGE','STORED','BLIND','mXSS','CSTI','HTML','CSS','SVG','MARKDOWN','SSTI','SQLI','CORS','CACHE','EXPOSURE','GRAPHQL','JWT','WEBSOCKET','UPLOAD-SVG','SERVICE-WORKER','HIDDEN-PARAM','SUBDOMAIN','JS-MINING','CLICKJACKING','CSP','COOKIE'];
   console.error(c.gray(`Coverage: ${s.targets} targets, categories checked: ${cats.join(', ')}`));
   if (!opts.out && format === 'text' && !opts['no-report']) {
     const { mkdir, rm } = await import('node:fs/promises');
