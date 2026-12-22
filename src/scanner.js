@@ -948,7 +948,7 @@ export async function scanWebSocketTarget(rawUrl, opts = {}, emit = {}) {
 export async function scanUrls(urls, opts = {}, emit = {}) {
   const crawl = opts.crawl !== false;
   const crawlDepth = opts.crawlDepth ?? 3;
-  const maxPages = opts.maxPages ?? 25;
+  const maxPages = opts.maxPages ?? 50;
   // Blind lab collector: local-only, started for lab/authorized scans so a
   // stored plant can prove execution via callback to 127.0.0.1 only.
   let collector = null;
@@ -1003,8 +1003,8 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
   let frontier = urls.map((u) => ({ url: u, depth: 0 }));
   try {
     while (frontier.length && results.length < maxPages) {
-      frontier.sort((a, b) => (a.priority ?? (a.url.includes('?') || a.url.includes('/frame') ? 0 : 2))
-        - (b.priority ?? (b.url.includes('?') || b.url.includes('/frame') ? 0 : 2)));
+      frontier.sort((a, b) => (a.priority ?? (a.url.includes('?') || a.url.includes('/frame') || /\/level\d/.test(a.url) ? 0 : 2))
+        - (b.priority ?? (b.url.includes('?') || b.url.includes('/frame') || /\/level\d/.test(b.url) ? 0 : 2)));
       const batch = frontier.filter(({ url }) => !visited.has(normalize(url)))
         .slice(0, maxPages - results.length);
       frontier = [];
