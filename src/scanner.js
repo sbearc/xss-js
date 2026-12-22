@@ -712,7 +712,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     // Cache poisoning: unkeyed header reflected + served from cache to clean request
     const poisonHost = `poison-${generateMarker('HEMKEL_CACHE').toLowerCase()}.lab`;
     const probeUrl = new URL(rawUrl);
-    probeUrl.searchParams.set('cacheprobe', poisonHost);
+    probeUrl.searchParams.set('cacheprobe', generateMarker('HEMKEL_CACHE').toLowerCase()); // token != host, else clean request self-matches
     const first = await fetchWithTimeout(probeUrl.href, { timeout, headers: { ...headers, 'x-forwarded-host': poisonHost } });
     if (first.ok && first.text.includes(poisonHost)) {
       const clean = await fetchWithTimeout(probeUrl.href, { timeout, headers });
