@@ -850,7 +850,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   };
   progress('done', 100, `scan complete: ${summary.total} findings`);
   return {
-    url: rawUrl, mode, local, authorized: Boolean(authorized), inventory, links,
+    url: rawUrl, mode, local, authorized: Boolean(authorized), inventory, links, mined: allMined,
     engines: injection.engines, findings: deduped, summary,
     verification: verification ? {
       available: verification.available, engine: verification.engine ?? null,
@@ -953,7 +953,9 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
         reproducibleSteps: ['Query crt.sh CT logs for the domain.'],
         remediation: 'Review forgotten/staging subdomains; remove dangling DNS.' });
       if (opts.authorized) {
-        for (const sub of subs.slice(0, opts.maxSubdomains ?? 5)) {
+        const prioritized = [...subs].sort((a, b) =>
+          (/^(api|ws|wss|graphql)\./.test(b) ? 1 : 0) - (/^(api|ws|wss|graphql)\./.test(a) ? 1 : 0));
+        for (const sub of prioritized.slice(0, opts.maxSubdomains ?? 5)) {
           const u = `https://${sub}/`;
           if (!urls.includes(u)) urls.push(u);
         }
@@ -985,6 +987,21 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
       if (crawl) {
         for (const [i, r] of batchResults.entries()) {
           if (r.mode !== 'lab' || batch[i].depth >= crawlDepth) continue;
+          // Auto-scan discovered wss:// and api endpoints as direct targets
+          for (const ws of r.mined?.websockets ?? []) {
+            try {
+              const wsUrl = ws.startsWith('ws') ? ws
+                : new URL(ws, r.url).href.replace(/^http/, 'ws');
+              if (!visited.has(normalize(wsUrl))) frontier.push({ url: wsUrl, depth: batch[i].depth + 1 });
+            } catch {}
+          }
+          for (const ep of r.mined?.endpoints ?? []) {
+            try {
+              const epUrl = new URL(ep, r.url);
+              if (epUrl.origin !== new URL(r.url).origin) continue;
+              if (!visited.has(normalize(epUrl.href))) frontier.push({ url: epUrl.href, depth: batch[i].depth + 1 });
+            } catch {}
+          }
           for (const link of r.links ?? []) {
             if (!visited.has(normalize(link))) frontier.push({ url: link, depth: batch[i].depth + 1 });
           }

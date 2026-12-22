@@ -53,12 +53,12 @@ test('one-command lab scan: crawl, api, ws, openapi, cors, blind, stored', async
   try {
     const result = await scanUrls([`http://127.0.0.1:${addr.port}/?q=test`], {
       verify: true, browser: 'chromium', headless: true, submitForms: true,
-      headers: { cookie: 'session=lab-session' }, maxPages: 5, crawlDepth: 1, timeout: 10000,
+      headers: { cookie: 'session=lab-session' }, maxPages: 9, crawlDepth: 1, timeout: 10000,
     });
     const cats = new Set(result.findings.map((f) => f.category));
     if (!result.targets[0].verification?.available) return t.skip('Chromium unavailable');
     for (const expected of ['JSON API REFLECTION', 'OPENAPI DISCOVERY', 'JS MINING',
-      'WEBSOCKET REFLECTION', 'CORS', 'STORED XSS', 'BLIND/STORED XSS', 'SECRET IN JS', 'EXPOSURE', 'GRAPHQL INTROSPECTION']) {
+      'WEBSOCKET REFLECTION', 'CORS', 'STORED XSS', 'BLIND/STORED XSS', 'SECRET IN JS', 'EXPOSURE', 'GRAPHQL INTROSPECTION', 'CSWSH']) {
       assert.ok(cats.has(expected), `missing ${expected}: ${[...cats].join(',')}`);
     }
     assert.ok(result.summary.targets > 1, 'crawl must visit linked pages');
