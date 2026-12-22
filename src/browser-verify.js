@@ -384,7 +384,7 @@ export class BrowserVerifier {
           const fx = await this.openPage(context);
           try {
             await fx.page.goto(fxUrl.href, { waitUntil: 'load' }).catch(() => {});
-            await fx.page.waitForTimeout(120);
+            await fx.page.waitForTimeout(60);
             if (fixture.click) {
               await fx.page.evaluate(() => {
                 for (const a of document.querySelectorAll('a[href^="javascript:"]')) a.click();
@@ -569,7 +569,7 @@ export class BrowserVerifier {
 
       // --- CSS Injection: marker custom-property rule via style-ish params
       const cssParams = plan.getParams ?? []; // execute CSS fixture on every parameter
-      for (const param of cssParams.slice(0, 8)) {
+      for (const param of cssParams.slice(0, 3)) {
         const marker = generateMarker('HEMKEL_BROWSER_CSS');
         const probe = `body{--xss-marker:${marker}}`;
         const testUrl = new URL(rawUrl);
