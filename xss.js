@@ -136,7 +136,13 @@ async function runAutoscan(opts, c) {
   const textMode = format === 'text' && !opts.out;
   const progressStream = textMode ? process.stdout : process.stderr;
 
-  console.error(c.bold(c.cyan('🕶️  xss.js automatic Web Injection scan')));
+  console.error(c.red([
+    '  __  __ ___ ___      _    ',
+    '  \\ \\// __/ __|    (_)___',
+    '   >  <\\__ \\__ \\ _  | / __|',
+    '  /_/\\_\\___/___/(_)_/ /___/',
+  ].join('\n')));
+  console.error(c.bold(c.cyan('🕶️  xss.js — Automatic Multi-Vector Web Injection Scanner')));
   console.error(c.gray(`targets=${urls.length} timeout=${timeout}ms concurrency=${concurrency}` +
     `${opts.passive ? ' PASSIVE' : ' ACTIVE (inert checks on)'}`));
 
@@ -191,6 +197,7 @@ async function runAutoscan(opts, c) {
       if (process.stdout.isTTY) process.stdout.write('\r' + ' '.repeat(104) + '\r');
       console.log(color(formatFindingLine(f)));
       if (f.pocUrl && f.status === 'VULN') console.log(c.cyan(`       PoC (click): ${f.pocUrl}`));
+      if (f.status === 'VULN') console.log(c.gray(`       Confidence: ${f.classification === 'CONFIRMED' ? '10.00' : '6.40'} | Severity: ${String(f.severity).toUpperCase()}`));
       if (opts.verbose) {
         console.log(c.gray(`       param=${f.parameter ?? '-'} severity=${f.severity} ${f.cwe}${f.classification ? ` classification=${f.classification}` : ''} | ${f.title}`));
         console.log(c.gray(`       repro: ${f.reproducibleSteps[0]}`));
