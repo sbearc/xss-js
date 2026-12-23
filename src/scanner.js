@@ -40,7 +40,10 @@ import { CATEGORIES } from './categories.js';
 import { generateMarker, inertPolyglot } from './marker.js';
 import { analyzeInjections } from './injection/index.js';
 import { ToolkitError } from './errors.js';
-import { verifyWithBrowser, VALID_TAG_EVENTS, adaptivePairs } from './browser-verify.js';
+import { verifyWithBrowser, BrowserVerifier, VALID_TAG_EVENTS, adaptivePairs } from './browser-verify.js';
+import { spaCrawl } from './spa-crawl.js';
+import { saveCheckpoint, loadCheckpoint, applyReverification } from './state.js';
+import { diffReports } from './diff.js';
 import { createLocalCollector } from './blind.js';
 import { mineJs, hasUrlPlaceholder, isConcreteEndpoint } from './js-mining.js';
 import { analyzeJwt, findJwts } from './jwt.js';
@@ -1676,6 +1679,22 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
     const key = findingDedupeKey(f);
     if (!findingSeen.has(key)) { findingSeen.add(key); emit.onFinding?.(f); }
   };
+  // Resume: restore completed targets/findings/coverage from checkpoint
+  // so a long interrupted scan continues instead of restarting.
+  const resumeState = opts.resume
+    ? (opts.resumeState ?? await loadCheckpoint(opts.stateFile ?? 'reports/scan-state.json'))
+    : null;
+  const resumed = Boolean(resumeState?.results?.length);
+  const checkpoint = async (extra = {}) => {
+    if (!opts.stateFile && !opts.checkpoint) return;
+    await saveCheckpoint(opts.stateFile ?? 'reports/scan-state.json', {
+      urls, completedUrls: [...(extra.completedUrls ?? [])],
+      results: extra.results ?? [], reconFindings: extra.reconFindings ?? [],
+      subdomainFound: extra.subdomainFound ?? [], subdomainQueuedHosts: extra.subdomainQueuedHosts ?? [],
+      subdomainUrls: extra.subdomainUrls ?? [], spa: extra.spa ?? null,
+      identifiedPaths: extra.identifiedPaths ?? [],
+    }).catch(() => {});
+  };
   // Subdomain discovery (passive CT + Wayback, in parallel; either source
   // failing must not lose the other). Authorized/lab: subdomain roots are
   // queued with top frontier priority and auto-tested in the same command.
@@ -1686,7 +1705,7 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
   let subdomainQueuedHosts = [];
   let waybackPaths = [];
   const first = urls[0];
-  if (first && !isLocalTarget(first) && opts.subdomains !== false) {
+  if (first && !isLocalTarget(first) && opts.subdomains !== false && !resumed) {
     const domain = new URL(first).hostname.replace(/^www\./, '');
     const reconFetch = opts.reconFetch ?? opts.fetchImpl ?? fetch;
     const maxSubdomains = Math.max(0, opts.maxSubdomains ?? 10);
@@ -1782,6 +1801,13 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
     // Surface recon immediately, not after the whole scan finishes.
     for (const f of reconFindings) emitOnce(f);
   }
+  let spaSummary = resumed ? (resumeState.spa ?? null) : null;
+  if (resumed) {
+    reconFindings.push(...(resumeState.reconFindings ?? []));
+    subdomainFound = resumeState.subdomainFound ?? [];
+    subdomainQueuedHosts = resumeState.subdomainQueuedHosts ?? [];
+    subdomainUrls.push(...(resumeState.subdomainUrls ?? []));
+  }
   const discoveredUrls = [];
   if (crawl && first) {
     try {
@@ -1807,8 +1833,8 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
       }
     } catch {}
   }
-  const results = [];
-  const visited = new Set();
+  let results = resumed ? resumeState.results : [];
+  const visited = new Set(resumed ? (resumeState.completedUrls ?? []) : []);
   const enqueued = new Set();
   const normalize = (u) => { const x = new URL(u); if (!/[/?=]/.test(x.hash)) x.hash = ''; return x.href; };
   let frontier = [];
@@ -1831,7 +1857,7 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
   // random-path 404/soft-404 baseline. Total probes capped.
   const routeProbed = new Set();
   const routeBaselines = new Map();
-  const identifiedPaths = new Set();
+  const identifiedPaths = new Set(resumed ? (resumeState.identifiedPaths ?? []) : []);
   // Per numeric-sibling family (/level{n}, /level{n}/frame, /code/{id}):
   // known-valid values, failures, template reference response, and a
   // stop flag after 2 consecutive failures — fake siblings beyond the
@@ -1967,8 +1993,52 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
   }
   // Duplicate-shell / non-HTML results do not consume the deep-scan budget,
   // but total processed pages stay capped so SPA route floods terminate.
-  let deepScanned = 0;
+  let deepScanned = results.filter((r) => !r.inventory?.duplicateOf && !r.inventory?.skipped).length;
   const maxProcessed = maxPages + 50;
+  // Headless SPA crawl: Chromium clicks safe controls, fills search
+  // forms, captures pushState/hash routes + XHR/fetch/WS surface, and
+  // queues them into the same scan. Passive never clicks/fills.
+  const spaFindings = [];
+  if (!spaSummary && crawl && anyLab && !opts.passive && opts.spaCrawl !== false
+    && (opts.verify || opts.browser || opts.spaCrawlFn) && first && /^https?:/.test(first)) {
+    const seeds = [first, ...subdomainUrls.slice(0, 2)];
+    const agg = { routes: [], requests: [], websockets: [], clicks: 0, pages: 0, formsFilled: 0, available: false };
+    for (const seed of seeds) {
+      const spa = await (opts.spaCrawlFn ?? spaCrawl)(seed, {
+        maxPages: opts.spaMaxPages ?? 12, maxClicks: opts.spaMaxClicks ?? 30,
+        timeoutMs: opts.spaTimeoutMs ?? 25000, headers: opts.headers ?? {},
+        headless: opts.headless ?? true, chromiumPath: opts.chromiumPath ?? null,
+        allowedOrigins: subdomainUrls.map((u) => { try { return new URL(u).origin; } catch { return null; } }).filter(Boolean),
+        collectorOrigin: collector?.origin ?? null,
+      }).catch((e) => ({ available: false, routes: [], requests: [], websockets: [], clicks: 0, pages: 0, formsFilled: 0, reason: String(e.message).slice(0, 160) }));
+      agg.available = agg.available || spa.available;
+      agg.routes.push(...(spa.routes ?? []));
+      agg.requests.push(...(spa.requests ?? []));
+      agg.websockets.push(...(spa.websockets ?? []));
+      agg.clicks += spa.clicks ?? 0; agg.pages += spa.pages ?? 0; agg.formsFilled += spa.formsFilled ?? 0;
+      if (spa.reason) agg.reason = spa.reason;
+    }
+    spaSummary = agg;
+    for (const r of agg.routes) {
+      try { identifiedPaths.add(normalizePathname(new URL(r.url).pathname)); } catch {}
+      enqueue(r.url, 1, 0);
+    }
+    for (const req of agg.requests) {
+      try { identifiedPaths.add(normalizePathname(new URL(req.url).pathname)); } catch {}
+      enqueue(req.url, 1, 0);
+    }
+    for (const ws of agg.websockets) enqueue(ws, 1, 1);
+    const spaFinding = { url: first, status: 'INFO', category: 'SPA CRAWL', severity: 'info', cwe: 'CWE-200',
+      title: `Headless SPA crawl: ${agg.routes.length} route(s), ${agg.requests.length} request(s) captured`,
+      evidence: `pages=${agg.pages} clicks=${agg.clicks} searchFormsFilled=${agg.formsFilled}; routes=[${agg.routes.map((r) => r.url).slice(0, 15).join(', ') || 'none'}]; requests=[${agg.requests.map((r) => `${r.method} ${r.path} params=[${r.params.join(',')}]`).slice(0, 15).join('; ') || 'none'}]; websockets=[${agg.websockets.join(', ') || 'none'}]${agg.reason ? `; note=${agg.reason}` : ''}`,
+      reproducibleSteps: ['Chromium SPA crawl: click safe menu/tab/link controls (destructive denylist), fill search forms with inert marker, capture history/hash routes and XHR/fetch/WebSocket requests.'],
+      remediation: 'No action; captured routes/requests are queued into the scan inventory.' };
+    spaFindings.push(spaFinding);
+    emitOnce(spaFinding);
+    await checkpoint({ completedUrls: [...visited], results, reconFindings,
+      subdomainFound, subdomainQueuedHosts, subdomainUrls, spa: spaSummary,
+      identifiedPaths: [...identifiedPaths] });
+  }
   try {
     while (frontier.length && deepScanned < maxPages && results.length < maxProcessed) {
       frontier.sort((a, b) => frontierPriority(a) - frontierPriority(b));
@@ -1987,6 +2057,9 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
       const batchResults = await pool(batch, opts.concurrency ?? 3, ({ url }) => scanTarget(url, scanOpts, emit));
       results.push(...batchResults);
       deepScanned += batchResults.filter((r) => !r.inventory?.duplicateOf && !r.inventory?.skipped).length;
+      await checkpoint({ completedUrls: [...visited], results, reconFindings,
+        subdomainFound, subdomainQueuedHosts, subdomainUrls, spa: spaSummary,
+        identifiedPaths: [...identifiedPaths] });
       // Crawl only in lab/authorized mode: passive public stays single-GET.
       if (crawl) {
         for (const [i, r] of batchResults.entries()) {
@@ -2096,7 +2169,7 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
     remediation: 'No action; inventory proves which paths and parameters were covered.',
   };
   emitOnce(pathInventoryFinding);
-  const findings = dedupeFindings([...reconFindings, pathInventoryFinding, ...results.flatMap((r) => r.findings)]);
+  let findings = dedupeFindings([...reconFindings, ...spaFindings, pathInventoryFinding, ...results.flatMap((r) => r.findings)]);
   // Surface parameter counts are unique patterns (name + path template
   // per origin): sibling URLs /level1../level6 share /level{n} and
   // /level{n}/frame patterns and must not inflate the total.
@@ -2113,6 +2186,22 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
     }
   }
   const paramsFoundRaw = results.reduce((n, r) => n + (r.coverage?.paramsFound ?? 0), 0);
+  // Re-verify CONFIRMED PoCs once more before the final report; a PoC
+  // that no longer executes is downgraded to POTENTIAL.
+  let reverification = { checked: 0, reverified: 0, downgraded: 0, skipped: 0 };
+  if (opts.reverify !== false && anyLab && !opts.passive && (opts.verify || opts.browser || opts.reverifyFn)) {
+    const rerun = opts.reverifyFn ?? (async (f) => {
+      const v = new BrowserVerifier({ headless: opts.headless ?? true, timeout: opts.timeout ?? 10000,
+        executablePath: opts.chromiumPath ?? null });
+      return v.reverifyPoc(f.pocUrl, { headers: opts.headers ?? {} });
+    });
+    ({ findings, stats: reverification } = await applyReverification(findings, rerun,
+      { cap: opts.maxReverify ?? 20 }));
+  }
+  const runDiff = opts.previousReport ? diffReports(opts.previousReport, { findings }) : null;
+  await checkpoint({ completedUrls: [...visited], results, reconFindings,
+    subdomainFound, subdomainQueuedHosts, subdomainUrls, spa: spaSummary,
+    identifiedPaths: [...identifiedPaths] });
   return {
     tool: 'xss.js Web Injection Research Toolkit', generatedAt: new Date().toISOString(),
     targets: results, findings,
@@ -2132,6 +2221,10 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
         forms: results.reduce((n, r) => n + (r.coverage?.forms ?? 0), 0),
         apiEndpoints: results.reduce((n, r) => n + (r.coverage?.apiEndpoints ?? 0), 0),
         pathFixtures: results.reduce((n, r) => n + (r.coverage?.pathFixtures ?? 0), 0),
+        spaRoutes: spaSummary?.routes?.length ?? 0,
+        spaRequests: spaSummary?.requests?.length ?? 0,
+        spaClicks: spaSummary?.clicks ?? 0,
+        spaPages: spaSummary?.pages ?? 0,
         hiddenParamsFound: results.reduce((n, r) => n + (r.coverage?.hiddenParamsFound ?? 0), 0),
         hiddenParamsExecuted: results.reduce((n, r) => n + (r.coverage?.hiddenParamsExecuted ?? 0), 0),
         subdomainsFound: subdomainFound.length,
@@ -2151,6 +2244,13 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
       INFO: findings.filter((f) => f.status === 'INFO').length,
       total: findings.length,
       errors: results.filter((r) => r.error).map((r) => ({ url: r.url, error: r.error })),
+      reverification, diff: runDiff ? { summary: runDiff.summary,
+        added: runDiff.added.map((f) => ({ category: f.category, url: f.url, parameter: f.parameter ?? null, status: f.status, severity: f.severity ?? null })),
+        resolved: runDiff.resolved.map((f) => ({ category: f.category, url: f.url, parameter: f.parameter ?? null, status: f.status, severity: f.severity ?? null })),
+        changed: runDiff.changed.map(({ before, after }) => ({ category: after.category, url: after.url,
+          before: `${before.classification ?? before.status}/${before.severity ?? '-'}`,
+          after: `${after.classification ?? after.status}/${after.severity ?? '-'}` })) } : null,
+      resumed: resumed ? { completedTargets: resumeState.completedUrls?.length ?? 0 } : null,
     },
   };
 }

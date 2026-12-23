@@ -6,7 +6,9 @@ export function diffReports(previous, current) {
   const added = [], resolved = [], changed = [];
   for (const [k, f] of cur) {
     if (!prev.has(k)) added.push(f);
-    else if ((prev.get(k).classification ?? prev.get(k).status) !== (f.classification ?? f.status)) {
+    else if ((prev.get(k).classification ?? prev.get(k).status) !== (f.classification ?? f.status)
+      || (prev.get(k).severity ?? '') !== (f.severity ?? '')
+      || (prev.get(k).status ?? '') !== (f.status ?? '')) {
       changed.push({ before: prev.get(k), after: f });
     }
   }
@@ -20,9 +22,10 @@ export function formatDiff(diff) {
   const line = (sign, f) => `${sign} [${f.status}] ${f.category} ${f.url ?? ''} param=${f.parameter ?? '-'} ${f.classification ?? ''}`;
   return [
     `Diff vs previous report: +${diff.summary.added} new, -${diff.summary.resolved} resolved, ~${diff.summary.changed} changed`,
-    ...diff.added.map((f) => line('+', f)),
-    ...diff.resolved.map((f) => line('-', f)),
+    // Listing shows actionable findings only; INFO churn stays in counts.
+    ...diff.added.filter((f) => f.status !== 'INFO').slice(0, 20).map((f) => line('+', f)),
+    ...diff.resolved.filter((f) => f.status !== 'INFO').slice(0, 20).map((f) => line('-', f)),
     ...diff.changed.map(({ before, after }) =>
-      `~ ${after.category} ${after.url ?? ''}: ${before.classification ?? before.status} -> ${after.classification ?? after.status}`),
+      `~ ${after.category} ${after.url ?? ''}: ${before.classification ?? before.status}/${before.severity ?? '-'} -> ${after.classification ?? after.status}/${after.severity ?? '-'}`),
   ].join('\n');
 }

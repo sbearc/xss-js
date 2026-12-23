@@ -56,6 +56,7 @@ export const TAXONOMY = {
   'HIDDEN PARAM': { cwe: 'CWE-200', confirmedSeverity: 'low', proof: 'marker-differential', note: 'Undocumented parameter proven to exist by inert-marker reflection/response-change; XSS still needs fixture execution.' },
   'PATH PARAM': { cwe: 'CWE-200', confirmedSeverity: 'low', proof: 'marker-differential', note: 'Numeric/ID path segment identified as parameter; reflection proven by inert-marker segment probe.' },
   'ROUTE DISCOVERY': { cwe: 'CWE-200', confirmedSeverity: 'info', proof: 'observation', note: 'Routes extracted from HTML/JS/sitemap/robots/Wayback plus common-path and numeric sibling probing.' },
+  'SPA CRAWL': { cwe: 'CWE-200', confirmedSeverity: 'info', proof: 'observation', note: 'Headless Chromium SPA crawl: safe clicks, search-form fill, route + XHR/fetch/WebSocket capture.' },
   'PATH INVENTORY': { cwe: 'CWE-200', confirmedSeverity: 'info', proof: 'observation', note: 'Every identified path with its query/form/hidden/path parameters and scanned status.' },
   'COVERAGE': { cwe: 'CWE-200', confirmedSeverity: 'info', proof: 'observation', note: 'Scan coverage summary.' },
   'LOGIN WALL': { cwe: 'CWE-200', confirmedSeverity: 'info', proof: 'observation', note: 'Authenticated surface not reached.' },

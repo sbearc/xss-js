@@ -19,3 +19,6 @@ export { scanTarget, scanUrls, isLocalTarget, dedupeFindings, findingDedupeKey, 
 export { createProgressReporter } from './progress.js';
 export { BrowserVerifier, verifyWithBrowser, resolveChromiumPath } from './browser-verify.js';
 export { TAXONOMY, severityFor, assessCsp, analyzeOriginValidation, sinkReachability, encodingDifferential, classifySstiEvidence, classifySqliEvidence } from './evidence.js';
+export { spaCrawl, isDestructiveControl, requestSurface } from './spa-crawl.js';
+export { saveCheckpoint, loadCheckpoint, applyReverification } from './state.js';
+export { diffReports, formatDiff } from './diff.js';
