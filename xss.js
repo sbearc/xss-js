@@ -154,9 +154,9 @@ async function runAutoscan(opts, c) {
   if ((opts.dork || String(opts.url).includes('github.com/search')) && !rawUrls) throw new ToolkitError('Dork returned 0 targets (engines blocked). Try another query.', 'E_DORK');
   const urls = rawUrls.split(',').map((u) => { u = u.trim(); return /^\w+:\/\//.test(u) ? u : `https://${u}`; }).filter(Boolean);
   const timeout = Number(opts.timeout ?? 10000);
-  const concurrency = Number(opts.concurrency ?? 20);
+  const concurrency = Number(opts.concurrency ?? 50);
   if (!Number.isFinite(timeout) || timeout < 100) throw new ToolkitError(`Invalid --timeout ${opts.timeout} (ms, >=100)`, 'E_USAGE');
-  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 20) throw new ToolkitError(`Invalid --concurrency ${opts.concurrency} (1-20)`, 'E_USAGE');
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 50) throw new ToolkitError(`Invalid --concurrency ${opts.concurrency} (1-50)`, 'E_USAGE');
   const format = opts.format ?? (opts.json ? 'json' : 'text');
   if (!['text', 'json', 'html'].includes(format)) throw new ToolkitError(`Unknown --format ${format} (text|json|html)`, 'E_USAGE');
   const textMode = format === 'text' && !opts.out;
