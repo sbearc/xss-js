@@ -146,6 +146,13 @@ async function githubSearchTargets(searchUrl) {
   console.error(`github search: ${q} -> ${urls.length} targets`);
   console.error('=== DORKING RESULTS ===');
   urls.forEach((u) => console.error(`searching target on : ${u}`));
+  for (const u of urls.slice(0, 20)) {
+    try {
+      const origin = new URL(u.startsWith('http') ? u : `https://${u}`).origin;
+      const sec = await fetch(`${origin}/.well-known/security.txt`).then((r) => r.ok ? r.text() : '').catch(() => '');
+      if (sec) console.error(`scope ${origin}: ${sec.split('\n').filter((l) => /contact|policy|scope/i.test(l)).join(' | ').slice(0, 200)}`);
+    } catch {}
+  }
   console.error('=== MASS SCANNER ===');
   return urls.join(',');
 }
