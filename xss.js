@@ -125,9 +125,12 @@ async function injectionInput(opts) {
 }
 
 async function dorkTargets(query) {
+  console.error(`dorking: ${query}`);
+  console.error('searching DuckDuckGo...');
   const html = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, { headers: { 'user-agent': 'Mozilla/5.0' } }).then((r) => r.text()).catch(() => '');
   let urls = [...html.matchAll(/uddg=([^&"]+)/g)].map((m) => decodeURIComponent(m[1])).filter((u) => /^https?:/.test(u));
   if (!urls.length) {
+    console.error('searching Bing...');
     const b = await fetch(`https://www.bing.com/search?q=${encodeURIComponent(query)}`, { headers: { 'user-agent': 'Mozilla/5.0' } }).then((r) => r.text()).catch(() => '');
     urls = [...b.matchAll(/href="(https?:\/\/[^"]+)"/g)].map((m) => m[1]).filter((u) => !/bing|microsoft/.test(u));
   }
