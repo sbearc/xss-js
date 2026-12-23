@@ -28,6 +28,7 @@ import { scanUrls, formatFindingLine, isLocalTarget } from './src/scanner.js';
 import { diffReports, formatDiff } from './src/diff.js';
 import { toSarif } from './src/sarif.js';
 import { checkForUpdate, selfUpdate } from './src/update.js';
+import { captureProgramTargets } from './src/scope.js';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -158,8 +159,11 @@ async function dorkTargets(query) {
   const _scoped = site ? urls.filter((u) => { try { return new URL(u).hostname.endsWith(site.replace(/^\./, '')); } catch { return false; } }) : urls;
   urls.forEach((u) => console.error(`found: ${u}`));
   console.error(`scope: ${site ?? 'all'} -> ${scoped.length} in-scope`);
+  console.error('=== DORKING RESULTS ===');
   scoped.forEach((u) => console.error(`searching target on : ${u}`));
-  return [...new Set(scoped)].slice(0, 20).join(',');
+  const programTargets = await captureProgramTargets([...new Set(scoped)]);
+  console.error('=== MASS SCANNER ===');
+  return programTargets.join(',');
 }
 async function githubSearchTargets(searchUrl) {
   const q = new URL(searchUrl).searchParams.get('q') ?? '';
@@ -169,20 +173,13 @@ async function githubSearchTargets(searchUrl) {
   console.error(`github search: ${q} -> ${urls.length} targets`);
   console.error('=== DORKING RESULTS ===');
   urls.forEach((u) => console.error(`searching target on : ${u}`));
-  for (const u of urls.slice(0, 20)) {
-    try {
-      const origin = new URL(u.startsWith('http') ? u : `https://${u}`).origin;
-      const sec = await fetch(`${origin}/.well-known/security.txt`).then((r) => r.ok ? r.text() : fetch(`${origin}/security.txt`).then((r2) => r2.ok ? r2.text() : '')).catch(() => '');
-      console.error(sec ? `scope ${origin}: found` : `scope ${origin}: no security.txt`);
-      if (sec) console.error(`scope ${origin}: ${sec.split('\n').filter((l) => /^(contact|policy|scope|acknowledgments):/i.test(l)).join(' | ').slice(0, 200)}`);
-    } catch {}
-  }
+  const programTargets = await captureProgramTargets(urls);
   console.error('=== MASS SCANNER ===');
-  return urls.join(',');
+  return programTargets.join(',');
 }
 async function runAutoscan(opts, c) {
   const rawUrls = opts.url && String(opts.url).includes('github.com/search') ? await githubSearchTargets(String(opts.url)) : opts.dork ? await dorkTargets(String(opts.dork)) : String(requireValue(opts.url, '--url <url>', 'Example: node xss.js --url example.com'));
-  if ((opts.dork || String(opts.url).includes('github.com/search')) && !rawUrls) throw new ToolkitError('Dork returned 0 targets (engines blocked). Try another query.', 'E_DORK');
+  if ((opts.dork || String(opts.url).includes('github.com/search')) && !rawUrls) throw new ToolkitError('0 program targets (engines blocked, or no security.txt Contact found). Try another query.', 'E_DORK');
   const urls = rawUrls.split(',').map((u) => { u = u.trim(); return /^\w+:\/\//.test(u) ? u : `https://${u}`; }).filter(Boolean);
   const timeout = Number(opts.timeout ?? 10000);
   const concurrency = Number(opts.concurrency ?? 50);
