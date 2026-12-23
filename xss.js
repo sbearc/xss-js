@@ -131,7 +131,7 @@ async function dorkTargets(query) {
   let urls = [...html.matchAll(/uddg=([^&"]+)/g)].map((m) => decodeURIComponent(m[1])).filter((u) => /^https?:/.test(u));
   if (!urls.length) {
     console.error('searching Bing...');
-    const b = await fetch(`https://www.bing.com/search?q=${encodeURIComponent(query)}`, { headers: { 'user-agent': 'Mozilla/5.0' } }).then((r) => r.text()).catch(() => '');
+    const b = await fetch(`https://search.brave.com/search?q=${encodeURIComponent(query)}`, { headers: { 'user-agent': 'Mozilla/5.0' } }).then((r) => r.text()).catch(() => '');
     urls = [...b.matchAll(/href="(https?:\/\/[^"]+)"/g)].map((m) => m[1]).filter((u) => !/bing|microsoft/.test(u));
   }
   if (!urls.length) {
@@ -147,7 +147,7 @@ async function dorkTargets(query) {
       const { chromium } = await import('playwright-core');
       const browser = await chromium.launch({ headless: true });
       const page = await browser.newPage();
-      await page.goto(`https://www.bing.com/search?q=${encodeURIComponent(query)}`, { timeout: 15000 });
+      await page.goto(`https://search.brave.com/search?q=${encodeURIComponent(query)}`, { timeout: 15000 });
       urls = await page.$$eval('a', (as) => as.map((a) => a.href).filter((u) => /^https?:/.test(u) && !/bing|microsoft/.test(u)));
       await browser.close();
     } catch {}
