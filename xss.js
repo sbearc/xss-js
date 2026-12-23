@@ -144,6 +144,7 @@ async function dorkTargets(query) {
   console.error(`dork: ${query} -> ${urls.length} targets`);
   const site = /site:([\w.-]+)/.exec(query)?.[1];
   const scoped = site ? urls.filter((u) => { try { return new URL(u).hostname.endsWith(site.replace(/^\./, '')); } catch { return false; } }) : urls;
+  urls.forEach((u) => console.error(`found: ${u}`));
   console.error(`scope: ${site ?? 'all'} -> ${scoped.length} in-scope`);
   scoped.forEach((u) => console.error(`searching target on : ${u}`));
   return [...new Set(scoped)].slice(0, 20).join(',');
