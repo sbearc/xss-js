@@ -266,7 +266,7 @@ export class BrowserVerifier {
 
   /** Open a page with instrumentation + console/network capture. */
   async openPage(context) {
-    const page = await context.newPage();
+    const page = await context.newPage(); page.on('dialog', async (d) => { page.__dialog = d.message(); await d.dismiss().catch(() => {}); });
     const capture = { consoleErrors: [], pageErrors: [], network: [] };
     page.on('console', (msg) => { if (msg.type() === 'error') capture.consoleErrors.push(msg.text().slice(0, 200)); });
     page.on('pageerror', (err) => capture.pageErrors.push(String(err.message).slice(0, 200)));
