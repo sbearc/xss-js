@@ -207,3 +207,123 @@ export function mergeRoutes(lists, cap = 120) {
   }
   return prioritizeRoutes([...byPath.values()]).slice(0, cap);
 }
+
+/** --- Route-probe validation (soft-404 / fake sibling rejection) --- */
+
+const NOT_FOUND_PHRASE = /\b(?:404|not\s+found|page\s+not\s+found|no\s+such\s+(?:page|level|route|file|resource)|does(?:n['’]t|\s+not)\s+exist|could(?:n['’]t|\s+not)\s+be\s+found|cannot\s+be\s+found|invalid\s+(?:level|page|route|url|path)|unknown\s+(?:level|page|route)|tidak\s+ditemukan|halaman\s+tidak\s+(?:ada|ditemukan)|level\s+tidak\s+(?:ada|ditemukan))\b/i;
+
+function stripTags(html) {
+  return String(html ?? '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&(?:nbsp|amp|lt|gt|quot|#39);/gi, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+export function titleOf(html) {
+  return stripTags(String(html ?? '').match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '');
+}
+function headingsOf(html) {
+  return [...String(html ?? '').matchAll(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/gi)]
+    .map((m) => stripTags(m[1])).join(' ');
+}
+
+/** Strong not-found signal: phrase in title/heading, or phrase in the
+ *  first chunk of visible body text — an error page served with HTTP 200
+ *  (soft-404) must not pass as a real sibling route. A long content page
+ *  merely mentioning "not found" deep in the body is not flagged. */
+export function looksLikeNotFound(res) {
+  const text = String(res?.text ?? '');
+  if (!text) return false;
+  if (NOT_FOUND_PHRASE.test(titleOf(text))) return true;
+  if (NOT_FOUND_PHRASE.test(headingsOf(text))) return true;
+  const body = stripTags(text);
+  return body.length <= 2000 && NOT_FOUND_PHRASE.test(body.slice(0, 800));
+}
+
+function tokenSet(html) {
+  const normalized = stripTags(html).toLowerCase()
+    .replace(/[a-z][a-z0-9_-]*?\d+/g, (m) => m.replace(/\d+$/, '#'))
+    .replace(/\b\d+\b/g, '#');
+  return new Set(normalized.split(/[^a-z0-9#]+/).filter((w) => w.length >= 3));
+}
+function jaccard(a, b) {
+  if (!a.size || !b.size) return 0;
+  let inter = 0;
+  for (const x of a) if (b.has(x)) inter++;
+  return inter / (a.size + b.size - inter);
+}
+/** Visible-text similarity with numbers/level names normalized, so an
+ *  error page echoing the requested path still matches the baseline. */
+export function textSimilarity(aHtml, bHtml) {
+  return jaccard(tokenSet(aHtml), tokenSet(bHtml));
+}
+function structuralSet(html) {
+  const text = String(html ?? '');
+  const out = new Set();
+  for (const m of text.matchAll(/<\/?([a-z][a-z0-9]*)\b/gi)) out.add(`tag:${m[1].toLowerCase()}`);
+  for (const m of text.matchAll(/\b(?:href|src|action)\s*=\s*["']([^"']+)["']/gi)) {
+    try { out.add(`link:${pathTemplate(new URL(m[1], 'http://placeholder.invalid').pathname)}`); }
+    catch { /* ignore */ }
+  }
+  for (const m of text.matchAll(/<(?:input|select|textarea|button)[^>]*\bname\s*=\s*["']([^"']+)["']/gi)) {
+    out.add(`field:${m[1]}`);
+  }
+  return out;
+}
+/** Shell-structure similarity: valid siblings share tags/nav links/fields
+ *  even when their level content differs; error pages usually do not. */
+export function structuralSimilarity(aHtml, bHtml) {
+  return jaccard(structuralSet(aHtml), structuralSet(bHtml));
+}
+
+/** Numeric sibling family of a path: /level7/frame -> template
+ *  /level{n}/frame, value 7. Null when no numeric path parameter. */
+export function siblingFamilyOf(pathname) {
+  const path = normalizePathname(pathname);
+  const param = pathParamsOf(path).find((p) => /^\d+$/.test(p.value));
+  if (!param) return null;
+  const segments = path.split('/').filter(Boolean);
+  return {
+    key: param.template, template: param.template, index: param.index,
+    kind: param.kind, name: param.name, value: Number(param.value),
+    pathFor: (v) => {
+      const next = [...segments];
+      next[param.index] = param.kind === 'segment' ? String(v) : `${param.name}${v}`;
+      return `/${next.join('/')}`;
+    },
+  };
+}
+
+/**
+ * Decide whether a probed route is real. Strict mode (numeric siblings):
+ * HTTP >=400 never queues, not-found phrases reject even on 200, a body
+ * near-identical to the random-path soft-404 baseline rejects, and a
+ * candidate sharing neither text nor shell structure with a known-valid
+ * sibling rejects. Generic mode keeps the looser differential so SPA
+ * shells behind common paths are not thrown away.
+ */
+export function routeProbeVerdict({ baseline = null, candidate = null, siblingRef = null, strict = false } = {}) {
+  if (!candidate?.status) return { valid: false, reason: 'no-response' };
+  if (candidate.status >= 400) return { valid: false, reason: `http-${candidate.status}` };
+  if (looksLikeNotFound(candidate)) return { valid: false, reason: 'not-found-phrase' };
+  const baselineSimilarity = baseline?.text ? textSimilarity(baseline.text, candidate.text) : 0;
+  if (baseline?.text && baseline.status === candidate.status
+    && baselineSimilarity >= (strict ? 0.82 : 0.92)) {
+    return { valid: false, reason: 'soft-404-baseline', baselineSimilarity };
+  }
+  if (strict && siblingRef?.text) {
+    const siblingText = textSimilarity(siblingRef.text, candidate.text);
+    const siblingStructure = structuralSimilarity(siblingRef.text, candidate.text);
+    if (siblingText < 0.25 && siblingStructure < 0.35) {
+      return { valid: false, reason: 'sibling-template-mismatch', baselineSimilarity, siblingText, siblingStructure };
+    }
+    return { valid: true, reason: 'sibling-match', baselineSimilarity, siblingText, siblingStructure };
+  }
+  if (!baseline?.status) return { valid: true, reason: 'no-baseline', baselineSimilarity };
+  if (baseline.status !== candidate.status) return { valid: true, reason: 'status-differs', baselineSimilarity };
+  const titleDiffers = titleOf(baseline.text) !== titleOf(candidate.text);
+  const lenDiff = Math.abs(String(baseline.text ?? '').length - String(candidate.text ?? '').length);
+  const differs = titleDiffers || lenDiff > Math.max(200, String(baseline.text ?? '').length * 0.1);
+  return { valid: differs, reason: differs ? 'differs-from-baseline' : 'same-as-baseline', baselineSimilarity };
+}

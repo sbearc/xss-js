@@ -24,7 +24,7 @@ import { toJson, toHtml } from './src/report.js';
 import { createPalette, severityColor } from './src/colors.js';
 import { ToolkitError, requireValue } from './src/errors.js';
 import { INJECTION_MODULES, getInjectionModule, analyzeInjections, validateAllLabs, fingerprintEngines, inertEngineProbes } from './src/injection/index.js';
-import { scanUrls, formatFindingLine, isLocalTarget } from './src/scanner.js';
+import { scanUrls, formatFindingLine, isLocalTarget, infoTemplateKey, summarizeInfoByCategory } from './src/scanner.js';
 import { createProgressReporter } from './src/progress.js';
 import { diffReports, formatDiff } from './src/diff.js';
 import { toSarif } from './src/sarif.js';
@@ -242,6 +242,7 @@ async function runAutoscan(opts, c) {
   // Overall-monotonic progress; spinner line cleared before findings/done.
   const progress = createProgressReporter({ stream: progressStream, isTTY: Boolean(progressStream.isTTY && textMode) });
   const printedDone = new Set();
+  const printedInfoTemplates = new Set();
   let duplicateDoneCount = 0;
   progress.start();
   const result = await scanUrls(urls, {
@@ -266,7 +267,7 @@ async function runAutoscan(opts, c) {
     // One command runs everything: detection + Chromium verification +
     // evidence + reports are automatic. Opt out with --no-verify/--no-report.
     verify: !opts['no-verify'],
-    browser: opts.browser ?? 'chromium',
+    browser: opts['no-verify'] ? null : (opts.browser ?? 'chromium'),
     headless: !opts.headed,
     evidenceDir: opts['evidence-dir'] ?? 'reports/evidence',
   }, {
@@ -289,6 +290,15 @@ async function runAutoscan(opts, c) {
     onFinding: (f) => {
       if (f.status === 'INFO' && !opts.verbose && f.category !== 'SUBDOMAIN RECON' && f.category !== 'HIDDEN PARAM' && f.category !== 'PATH INVENTORY') return;
       if (!textMode) return;
+      // INFO repeats (same category+template, e.g. HIDDEN PARAM found
+      // none on 10 paths) print once; the INFO summary line at the end
+      // carries the counts. PATH INVENTORY / SUBDOMAIN RECON always show.
+      if (f.status === 'INFO' && !opts.verbose
+        && f.category !== 'PATH INVENTORY' && f.category !== 'SUBDOMAIN RECON') {
+        const key = infoTemplateKey(f);
+        if (printedInfoTemplates.has(key)) return;
+        printedInfoTemplates.add(key);
+      }
       const color = f.status === 'VULN' ? c.red : f.status === 'POTENTIAL' ? c.yellow : c.gray;
       progress.print(() => {
       if (f.status === 'VULN') {
@@ -316,6 +326,12 @@ async function runAutoscan(opts, c) {
   console.error(c.gray(`Coverage: ${s.targets} targets, categories checked: ${cats.join(', ')}`));
   const cov = s.coverage ?? {};
   console.error(c.gray(`Surface: params found=${cov.paramsFound ?? 0} executed=${cov.paramsExecuted ?? 0} fixture-runs=${cov.fixtureRuns ?? 0} hiddenParams found=${cov.hiddenParamsFound ?? 0} executed=${cov.hiddenParamsExecuted ?? 0} forms=${cov.forms ?? 0} apiEndpoints=${cov.apiEndpoints ?? 0} pathFixtures=${cov.pathFixtures ?? 0} paths discovered=${cov.pathsDiscovered ?? 0} scanned=${cov.pathsScanned ?? 0} subdomains found=${cov.subdomainsFound ?? 0} queued=[${(cov.subdomainHosts ?? []).join(', ') || 'none'}] scanned=${cov.subdomainsScanned ?? 0}/${cov.subdomainsQueued ?? 0} blockers=[${(cov.blockers ?? []).join('; ') || 'none'}]`));
+  const infoSummary = summarizeInfoByCategory(result.findings);
+  if (infoSummary.length) {
+    const shown = infoSummary.slice(0, 8).map((x) => `${x.category} x${x.count}`).join(', ');
+    const rest = infoSummary.length > 8 ? `, +${infoSummary.length - 8} more categories` : '';
+    console.error(c.gray(`INFO summary: ${shown}${rest} (detail: reports/report.json)`));
+  }
   console.error(c.gray('Chain: crawl -> subdomain/JS/API mining -> params -> 97 fixtures Chromium execute -> CONFIRMED/POTENTIAL -> PoC link -> reports'));
   if (!opts.out && format === 'text' && !opts['no-report']) {
     const { mkdir, rm } = await import('node:fs/promises');

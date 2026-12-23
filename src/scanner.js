@@ -44,8 +44,8 @@ import { verifyWithBrowser, VALID_TAG_EVENTS, adaptivePairs } from './browser-ve
 import { createLocalCollector } from './blind.js';
 import { mineJs, hasUrlPlaceholder, isConcreteEndpoint } from './js-mining.js';
 import { analyzeJwt, findJwts } from './jwt.js';
-import { techFingerprint, parseRobots, parseSitemap, apiPathsFromUrls, subdomainsFromCt, subdomainsFromUrls, mergeSubdomains, waybackUrls, resolveWordlistSubdomains, passiveSubdomainSources, publicSuffixNote, httpResponseDiffers } from './recon.js';
-import { COMMON_PATHS, normalizePathname, pathParamsOf, pathTemplate, expandSiblingRoutes, extractPathsFromHtml, extractPathsFromJs, extractPathsFromUrls, mergeRoutes, routeScore } from './routes.js';
+import { techFingerprint, parseRobots, parseSitemap, apiPathsFromUrls, subdomainsFromCt, subdomainsFromUrls, mergeSubdomains, waybackUrls, resolveWordlistSubdomains, passiveSubdomainSources, publicSuffixNote } from './recon.js';
+import { COMMON_PATHS, normalizePathname, pathParamsOf, pathTemplate, expandSiblingRoutes, extractPathsFromHtml, extractPathsFromJs, extractPathsFromUrls, mergeRoutes, routeScore, siblingFamilyOf, routeProbeVerdict } from './routes.js';
 import { discoverHiddenParams, hiddenParamPathScore } from './hidden-params.js';
 import { wsEchoCheck } from './ws-check.js';
 import { externalSubdomains } from './external-subdomains.js';
@@ -233,6 +233,49 @@ export function dedupeFindings(findings) {
 export function formatFindingLine(f) {
   const pages = f.occurrences > 1 ? ` (x${f.occurrences} pages)` : '';
   return `[${f.status}] ${f.category} - ${f.url}${pages} - Evidence: ${f.evidence}`;
+}
+
+/** CLI INFO dedupe template: same category + same evidence shape (path,
+ *  URL and numbers normalized) prints once; repeats are counted in the
+ *  INFO summary instead of flooding the terminal. Report JSON keeps
+ *  every finding. */
+export function infoTemplateKey(f) {
+  const evidence = String(f?.evidence ?? '')
+    .replace(/\bpath=\S+/g, 'path=#')
+    .replace(/https?:\/\/[^\s'")\]]+/g, (m) => {
+      try { return pathTemplate(new URL(m).pathname); } catch { return '#url'; }
+    })
+    .replace(/\/[A-Za-z0-9_\-./{}]+/g, (m) => pathTemplate(m))
+    .replace(/\b\d+\b/g, '#')
+    .replace(/\s+/g, ' ').trim().slice(0, 200);
+  return `${f?.category ?? ''}|${evidence}`;
+}
+export function summarizeInfoByCategory(findings) {
+  const counts = new Map();
+  for (const f of findings ?? []) {
+    if (f.status !== 'INFO') continue;
+    counts.set(f.category, (counts.get(f.category) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([category, count]) => ({ category, count }))
+    .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category));
+}
+
+/** Unique parameter pattern key: name + path template, so /level1..6
+ *  frame `query` and /level{n} path-param each count once in Surface,
+ *  not once per sibling URL. Source spellings of the same surface
+ *  (query/js-mined/link/form-get/hidden-probe) collapse; fragment and
+ *  POST-body parameters stay distinct transports. */
+export function paramPatternKey(pathname, label) {
+  const template = pathTemplate(pathname ?? '/');
+  const text = String(label ?? '');
+  if (text.startsWith('path-param:')) return `${template}|${text}`;
+  const idx = text.indexOf(':');
+  const source = idx >= 0 ? text.slice(0, idx) : 'query';
+  const name = idx >= 0 ? text.slice(idx + 1) : text;
+  const transport = source === 'fragment' ? 'fragment'
+    : /post/i.test(source) ? 'post' : 'param';
+  return `${template}|${transport}:${name}`;
 }
 
 /** Hash of page content with volatile bits normalized (dynamic element ids,
@@ -1347,7 +1390,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
       probeUrl.search = '';
       const res = await fetchWithTimeout(probeUrl.href, { timeout: Math.min(timeout, 5000), headers }).catch(() => null);
       pathParamsProbed++;
-      const reflected = Boolean(res?.ok && res.text.includes(marker));
+      const reflected = Boolean(res?.ok && res.status < 400 && res.text.includes(marker));
       add({ status: reflected ? 'POTENTIAL' : 'INFO',
         category: 'PATH PARAM', severity: reflected ? 'low' : 'info', cwe: 'CWE-200',
         parameter: `path:${pp.template}`,
@@ -1371,7 +1414,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     endpoints: allMined.endpoints, cap: 16,
   });
   const coverage = { path: normalizePathname(url.pathname),
-    paramsFound: planParams.length + ownPathParams.length, paramsExecuted: 0, fixtureRuns: 0,
+    paramsFound: planParams.length + ownPathParams.length, paramsExecuted: 0, executedParams: [], fixtureRuns: 0,
     params: [...planParams.map((x) => `${x.source}:${x.name}`),
       ...ownPathParams.map((x) => `path-param:${x.template}`)],
     queryParams: getParams.map((x) => x.name),
@@ -1482,6 +1525,8 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   const executedLabels = verification?.available
     ? new Set(verification.records.map((r) => r.parameter).filter((x) => plannedLabels.has(x))) : new Set();
   coverage.paramsExecuted = executedLabels.size + pathParamsProbed;
+  coverage.executedParams = [...executedLabels,
+    ...ownPathParams.slice(0, pathParamsProbed).map((x) => `path-param:${x.template}`)];
   coverage.fixtureRuns = verification?.available
     ? verification.records.filter((r) => /^(query|fragment):/.test(r.parameter ?? '')).length : 0;
   coverage.pathFixtures = verification?.records?.find((r) => r.category === 'PATH XSS')?.detail?.variantsExecuted ?? 0;
@@ -1787,20 +1832,42 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
   const routeProbed = new Set();
   const routeBaselines = new Map();
   const identifiedPaths = new Set();
+  // Per numeric-sibling family (/level{n}, /level{n}/frame, /code/{id}):
+  // known-valid values, failures, template reference response, and a
+  // stop flag after 2 consecutive failures — fake siblings beyond the
+  // real range (/level7../level10 when only 1-6 exist) are neither
+  // queued nor probed further.
+  const siblingState = new Map();
   let routeProbeBudget = opts.maxRouteProbes ?? 120;
   const canProbeRoutes = crawl && anyLab && !opts.passive && opts.routeDiscovery !== false;
   const probeRoutes = async (candidatePaths, origin, depth = 1, limit = routeProbeBudget) => {
     if (!canProbeRoutes || routeProbeBudget <= 0) return;
-    const fresh = [...new Set(candidatePaths.map((x) => normalizePathname(x)))]
+    const cap = Math.min(limit, routeProbeBudget);
+    if (cap <= 0) return;
+    const freshAll = [...new Set(candidatePaths.map((x) => normalizePathname(x)))]
       .filter((path) => {
         const u = `${origin}${path}`;
         let key; try { key = normalize(u); } catch { return false; }
         return !routeProbed.has(`${origin}${path}`) && !enqueued.has(key) && !visited.has(key)
           && isScannableUrl(u) && !hasUrlPlaceholder(u);
-      })
-      .sort((a, b) => routeScore(b) - routeScore(a) || a.localeCompare(b))
-      .slice(0, Math.min(limit, routeProbeBudget));
-    if (!fresh.length) return;
+      });
+    if (!freshAll.length) return;
+    // Split numeric siblings (sequential per family) from generic paths
+    // (parallel). Sibling candidates go first: they expand known routes.
+    const families = new Map();
+    const generic = [];
+    for (const path of freshAll) {
+      const fam = siblingFamilyOf(path);
+      if (!fam) { generic.push(path); continue; }
+      const key = `${origin}|${fam.key}`;
+      if (!families.has(key)) families.set(key, { fam, items: [] });
+      families.get(key).items.push({ path, value: fam.value });
+    }
+    const siblingItems = [...families.values()]
+      .flatMap((g) => g.items.sort((a, b) => a.value - b.value).map((x) => x.path));
+    generic.sort((a, b) => routeScore(b) - routeScore(a) || a.localeCompare(b));
+    const selected = new Set([...siblingItems, ...generic].slice(0, cap));
+    if (!selected.size) return;
     if (!routeBaselines.has(origin)) {
       const randomPath = `/xssjs-route-baseline-${Math.random().toString(36).slice(2, 10)}`;
       const base = await fetchWithTimeout(`${origin}${randomPath}`,
@@ -1808,16 +1875,82 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
       routeBaselines.set(origin, base?.ok ? { status: base.status, text: base.text } : { status: 404, text: '' });
     }
     const baseline = routeBaselines.get(origin);
-    routeProbeBudget -= fresh.length;
-    for (const path of fresh) routeProbed.add(`${origin}${path}`);
-    await pool(fresh, opts.concurrency ?? 3, async (path) => {
-      const u = `${origin}${path}`;
-      const res = await fetchWithTimeout(u,
+    const fetchPath = async (path) => {
+      const res = await fetchWithTimeout(`${origin}${path}`,
         { timeout: Math.min(opts.timeout ?? 10000, 5000), headers: opts.headers ?? {} }).catch(() => null);
-      if (!res?.ok) return;
-      if (httpResponseDiffers(baseline, { status: res.status, text: res.text })) {
-        identifiedPaths.add(path);
-        enqueue(u, depth, routeScore(path) >= 4 ? 0 : 1);
+      return res?.ok ? { status: res.status, text: res.text } : null;
+    };
+    const accept = (path) => {
+      identifiedPaths.add(path);
+      enqueue(`${origin}${path}`, depth, routeScore(path) >= 4 ? 0 : 1);
+    };
+    // Generic routes: parallel, looser differential (SPA shells), but
+    // HTTP >=400 and strong not-found pages never queue.
+    const genericSelected = generic.filter((p) => selected.has(p));
+    routeProbeBudget -= genericSelected.length;
+    for (const path of genericSelected) routeProbed.add(`${origin}${path}`);
+    await pool(genericSelected, opts.concurrency ?? 3, async (path) => {
+      const candidate = await fetchPath(path);
+      if (candidate && routeProbeVerdict({ baseline, candidate }).valid) accept(path);
+    });
+    // Numeric siblings: sequential ascending per family so the
+    // 2-consecutive-failure stop is meaningful; families in parallel.
+    const familyGroups = [...families.entries()]
+      .map(([key, g]) => ({ key, ...g, items: g.items.filter((x) => selected.has(x.path)) }))
+      .filter((g) => g.items.length);
+    await pool(familyGroups, opts.concurrency ?? 3, async ({ key, fam, items }) => {
+      let state = siblingState.get(key);
+      if (!state) {
+        state = { valid: new Set(), failed: new Set(), stopped: false, ref: null, consecutiveFailures: 0 };
+        siblingState.set(key, state);
+        // Seed known-valid values from URLs already queued/visited.
+        for (const known of [...enqueued, ...visited]) {
+          try {
+            const u = new URL(known);
+            if (u.origin !== origin) continue;
+            const knownFam = siblingFamilyOf(u.pathname);
+            if (knownFam?.key === fam.key) state.valid.add(knownFam.value);
+          } catch { /* ignore */ }
+        }
+      }
+      if (state.stopped) return;
+      // Template reference: a known-valid sibling's response, fetched
+      // once, so candidates compare against the real shell — not only
+      // against the soft-404 baseline.
+      if (!state.ref && state.valid.size) {
+        const seedValue = Math.min(...state.valid);
+        if (!items.some((x) => x.value === seedValue)) {
+          state.ref = await fetchPath(fam.pathFor(seedValue));
+        }
+      }
+      let lastValue = null;
+      for (const { path, value } of items) {
+        if (state.stopped || routeProbeBudget <= 0) break;
+        // A known-valid value between probes breaks the failure run.
+        if (lastValue != null && [...state.valid].some((v) => v > lastValue && v < value)) {
+          state.consecutiveFailures = 0;
+        }
+        lastValue = value;
+        if (state.valid.has(value)) { state.consecutiveFailures = 0; continue; }
+        routeProbeBudget--;
+        routeProbed.add(`${origin}${path}`);
+        const candidate = await fetchPath(path);
+        const verdict = candidate
+          ? routeProbeVerdict({ baseline, candidate, siblingRef: state.ref, strict: true })
+          : { valid: false, reason: 'no-response' };
+        if (verdict.valid) {
+          state.valid.add(value);
+          state.consecutiveFailures = 0;
+          if (!state.ref) state.ref = candidate;
+          accept(path);
+        } else {
+          state.failed.add(value);
+          state.consecutiveFailures++;
+          // Stop only at the real end of the range: a known-valid
+          // sibling beyond this value means the run is not terminal.
+          if (state.consecutiveFailures >= 2
+            && ![...state.valid].some((v) => v > value)) state.stopped = true;
+        }
       }
     });
   };
@@ -1964,13 +2097,30 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
   };
   emitOnce(pathInventoryFinding);
   const findings = dedupeFindings([...reconFindings, pathInventoryFinding, ...results.flatMap((r) => r.findings)]);
+  // Surface parameter counts are unique patterns (name + path template
+  // per origin): sibling URLs /level1../level6 share /level{n} and
+  // /level{n}/frame patterns and must not inflate the total.
+  const uniqueParamKeys = new Set();
+  const uniqueExecutedKeys = new Set();
+  for (const r of results) {
+    let origin = '';
+    try { origin = new URL(r.url).origin; } catch { /* keep empty */ }
+    for (const label of r.coverage?.params ?? []) {
+      uniqueParamKeys.add(`${origin}|${paramPatternKey(r.coverage.path, label)}`);
+    }
+    for (const label of r.coverage?.executedParams ?? []) {
+      uniqueExecutedKeys.add(`${origin}|${paramPatternKey(r.coverage.path, label)}`);
+    }
+  }
+  const paramsFoundRaw = results.reduce((n, r) => n + (r.coverage?.paramsFound ?? 0), 0);
   return {
     tool: 'xss.js Web Injection Research Toolkit', generatedAt: new Date().toISOString(),
     targets: results, findings,
     summary: {
       coverage: {
-        paramsFound: results.reduce((n, r) => n + (r.coverage?.paramsFound ?? 0), 0),
-        paramsExecuted: results.reduce((n, r) => n + (r.coverage?.paramsExecuted ?? 0), 0),
+        paramsFound: uniqueParamKeys.size,
+        paramsFoundRaw,
+        paramsExecuted: [...uniqueExecutedKeys].filter((k) => uniqueParamKeys.has(k)).length,
         fixtureRuns: results.reduce((n, r) => n + (r.coverage?.fixtureRuns ?? 0), 0),
         pathsDiscovered: inventoryList.length,
         pathsScanned: inventoryList.filter((e) => e.scanned).length,
@@ -1992,7 +2142,7 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
         // must not brand the whole scan when other paths have surface.
         blockers: [...new Set(results.flatMap((r) => r.coverage?.blockers ?? []))]
           .filter((b) => b !== 'no parameters or forms discovered'
-            || (results.reduce((n, r) => n + (r.coverage?.paramsFound ?? 0), 0)
+            || (uniqueParamKeys.size
               + results.reduce((n, r) => n + (r.coverage?.forms ?? 0), 0)) === 0),
       },
       targets: results.length,
