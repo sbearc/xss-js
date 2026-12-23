@@ -140,9 +140,9 @@ async function dorkTargets(query) {
 }
 async function githubSearchTargets(searchUrl) {
   const q = new URL(searchUrl).searchParams.get('q') ?? '';
-  const pages = await Promise.all(Array.from({ length: 50 }, (_, i) => fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&per_page=100&page=${i + 1}&sort=updated&order=desc`, { headers: { 'user-agent': 'xss.js' } }).then((r) => r.json()).catch(() => ({}))));
+  const pages = await Promise.all(Array.from({ length: 10 }, (_, i) => fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&per_page=100&page=${i + 1}&sort=updated&order=desc`, { headers: { 'user-agent': 'xss.js' } }).then((r) => r.json()).catch(() => ({}))));
   const urls = pages.flatMap((d) => (d.items ?? []).map((r) => r.homepage).filter((u) => u && !/github\.com|vercel\.app|lovable\.app|herokuapp\.com|netlify\.app|github\.io|npmjs\.com|pypi\.org|youtube\.com|etsy\.com|hh\.ru/.test(u)));
-  console.error(`scraping github 50 pages -> ${urls.length} web targets`);
+  console.error(`scraping github 10 pages -> ${urls.length} web targets`);
   console.error(`github search: ${q} -> ${urls.length} targets`);
   console.error('=== DORKING RESULTS ===');
   urls.forEach((u) => console.error(`searching target on : ${u}`));
