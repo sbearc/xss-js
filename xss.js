@@ -141,6 +141,17 @@ async function dorkTargets(query) {
       if (urls.length) break;
     }
   }
+  if (!urls.length) {
+    try {
+      console.error('searching Chromium Bing...');
+      const { chromium } = await import('playwright-core');
+      const browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage();
+      await page.goto(`https://www.bing.com/search?q=${encodeURIComponent(query)}`, { timeout: 15000 });
+      urls = await page.$$eval('a', (as) => as.map((a) => a.href).filter((u) => /^https?:/.test(u) && !/bing|microsoft/.test(u)));
+      await browser.close();
+    } catch {}
+  }
   console.error(`dork: ${query} -> ${urls.length} targets`);
   const site = /site:([\w.-]+)/.exec(query)?.[1];
   const scoped = site ? urls.filter((u) => { try { return new URL(u).hostname.endsWith(site.replace(/^\./, '')); } catch { return false; } }) : urls;
