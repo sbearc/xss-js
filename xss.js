@@ -39,7 +39,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const key = a.slice(2);
-      if (['json', 'polyglot', 'no-color', 'help', 'injections', 'probes', 'authorized', 'passive', 'submit-forms', 'verify', 'headless', 'headed', 'no-verify', 'no-report', 'no-crawl', 'no-subdomains', 'no-update', 'check-update', 'verbose', 'passive'].includes(key)) opts[key] = true;
+      if (['json', 'polyglot', 'no-color', 'help', 'injections', 'probes', 'authorized', 'passive', 'submit-forms', 'verify', 'headless', 'headed', 'no-verify', 'no-report', 'no-crawl', 'no-subdomains', 'no-external-subdomains', 'no-update', 'check-update', 'verbose', 'passive'].includes(key)) opts[key] = true;
       else opts[key] = argv[++i];
     } else opts._.push(a);
   }
@@ -58,6 +58,12 @@ verification + evidence + JSON/HTML reports):
                                       Active by default; add --passive for
                                       read-only inventory only.
                                       Opt-outs: --no-verify --no-report
+                                      Subdomains: CT + Wayback discovery, roots
+                                      queued first (--max-subdomains N, default
+                                      10; --no-subdomains to disable). Installed
+                                      subfinder/Sublist3r/SubDomz on PATH are
+                                      used too (--no-external-subdomains to skip;
+                                      never auto-installed)
 
 Commands:
   autoscan --url <url>[,<url>...]     Same automatic scan, explicit command form
@@ -230,6 +236,9 @@ async function runAutoscan(opts, c) {
     crawlDepth: Number(opts['crawl-depth'] ?? 4),
     maxPages: Number(opts['max-pages'] ?? 50),
     subdomains: !opts['no-subdomains'],
+    maxSubdomains: Number(opts['max-subdomains'] ?? 10),
+    externalSubdomains: !opts['no-external-subdomains'],
+    verbose: Boolean(opts.verbose),
     // One command runs everything: detection + Chromium verification +
     // evidence + reports are automatic. Opt out with --no-verify/--no-report.
     verify: !opts['no-verify'],
@@ -249,7 +258,7 @@ async function runAutoscan(opts, c) {
       }
     },
     onFinding: (f) => {
-      if (f.status === 'INFO' && !opts.verbose) return;
+      if (f.status === 'INFO' && !opts.verbose && f.category !== 'SUBDOMAIN RECON') return;
       if (!textMode) return;
       const color = f.status === 'VULN' ? c.red : f.status === 'POTENTIAL' ? c.yellow : c.gray;
       progress.print(() => {

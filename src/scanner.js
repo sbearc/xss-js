@@ -44,8 +44,9 @@ import { verifyWithBrowser } from './browser-verify.js';
 import { createLocalCollector } from './blind.js';
 import { mineJs } from './js-mining.js';
 import { analyzeJwt, findJwts } from './jwt.js';
-import { techFingerprint, parseRobots, parseSitemap, apiPathsFromUrls, subdomainsFromCt, subdomainsFromWordlist, waybackUrls } from './recon.js';
+import { techFingerprint, parseRobots, parseSitemap, apiPathsFromUrls, subdomainsFromCt, subdomainsFromUrls, mergeSubdomains, waybackUrls } from './recon.js';
 import { wsEchoCheck } from './ws-check.js';
+import { externalSubdomains } from './external-subdomains.js';
 import {
   assessCsp, analyzeOriginValidation, sinkReachability, encodingDifferential,
   classifySstiEvidence, classifySqliEvidence, severityFor, taxonomyFor,
@@ -1265,43 +1266,65 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
     const key = findingDedupeKey(f);
     if (!findingSeen.has(key)) { findingSeen.add(key); emit.onFinding?.(f); }
   };
-  // Subdomain discovery (passive CT + Wayback). Authorized: subdomains are
-  // crawled + auto-tested in the same command. Public passive: listed only.
+  // Subdomain discovery (passive CT + Wayback, in parallel; either source
+  // failing must not lose the other). Authorized/lab: subdomain roots are
+  // queued with top frontier priority and auto-tested in the same command.
+  // Public passive: listed only, never touched.
   const reconFindings = [];
+  const subdomainUrls = [];
   const first = urls[0];
   if (first && !isLocalTarget(first) && opts.subdomains !== false) {
     const domain = new URL(first).hostname.replace(/^www\./, '');
-    let subs = [];
-    const waybackPromise = waybackUrls(domain).catch(() => null);
-    try { subs = await subdomainsFromCt(domain); } catch (e) { subs = await subdomainsFromWordlist(domain).catch(() => []); if (!subs.length) {
+    const reconFetch = opts.reconFetch ?? opts.fetchImpl ?? fetch;
+    const maxSubdomains = Math.max(0, opts.maxSubdomains ?? 10);
+    const [ctResult, waybackResult, externalResults] = await Promise.all([
+      subdomainsFromCt(domain, reconFetch).then(
+        (value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason })),
+      waybackUrls(domain, reconFetch).then(
+        (value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason })),
+      opts.externalSubdomains === false ? Promise.resolve([])
+        : externalSubdomains(domain, {
+          timeoutMs: opts.externalTimeoutMs ?? 45000,
+          env: opts.externalEnv ?? process.env,
+        }).catch(() => []),
+    ]);
+    const ctSubs = ctResult.status === 'fulfilled' ? ctResult.value : [];
+    const archived = waybackResult.status === 'fulfilled' ? waybackResult.value : [];
+    const waybackSubs = subdomainsFromUrls(archived, domain);
+    const subs = mergeSubdomains([ctSubs, waybackSubs, ...externalResults.map((r) => r.subs)], domain);
+    const canQueue = Boolean(opts.authorized) && !opts.passive;
+    const queued = canQueue ? subs.slice(0, maxSubdomains) : [];
+    for (const sub of queued) subdomainUrls.push(`https://${sub}/`);
+    const externalNote = externalResults.map((r) =>
+      `${r.name}=${r.status === 'ok' ? r.subs.length : r.status}`).join(', ');
+    const sourceNote = `sources: CT=${ctResult.status === 'fulfilled' ? ctSubs.length : `failed (${String(ctResult.reason?.message ?? ctResult.reason).slice(0, 80)})`}`
+      + `, Wayback=${waybackResult.status === 'fulfilled' ? waybackSubs.length : `failed (${String(waybackResult.reason?.message ?? waybackResult.reason).slice(0, 80)})`}`
+      + (externalNote ? `, ${externalNote}` : ', external=off')
+      + (opts.verbose && externalResults.some((r) => r.status === 'not-found')
+        ? `; install missing: ${externalResults.filter((r) => r.status === 'not-found').map((r) => `${r.name} (${r.install})`).join(' | ')}` : '');
+    if (ctResult.status === 'rejected' && waybackResult.status === 'rejected' && !subs.length) {
       reconFindings.push({ url: first, status: 'INFO', category: 'SUBDOMAIN RECON', severity: 'info', cwe: 'CWE-200',
-        title: 'Subdomain CT lookup failed', evidence: String(e.message).slice(0, 160),
-        reproducibleSteps: ['Query crt.sh for the domain.'], remediation: 'No action.' });
-    } }
-    if (subs.length) {
+        title: 'Subdomain discovery failed (all sources), main domain only',
+        evidence: `${sourceNote}; found=0; queued=0`,
+        reproducibleSteps: ['Query crt.sh CT logs and Wayback CDX (matchType=domain) for the domain.'],
+        remediation: 'Retry later; CT/Wayback outages do not affect the main-domain scan.' });
+    } else {
       reconFindings.push({ url: first, status: 'INFO', category: 'SUBDOMAIN RECON', severity: 'info', cwe: 'CWE-200',
-        title: `${subs.length} subdomains from certificate transparency`,
-        evidence: subs.slice(0, 20).join(', ') + (opts.authorized ? ' — authorized: crawling + auto-testing in this run' : ' — passive: listed only, not touched'),
-        reproducibleSteps: ['Query crt.sh CT logs for the domain.'],
+        title: `${subs.length} subdomains found, ${queued.length} queued for scan`,
+        evidence: `${sourceNote}; found=${subs.length}; queued=${queued.length} (max ${maxSubdomains})`
+          + (subs.length ? `; ${subs.slice(0, 20).join(', ')}` : '')
+          + (canQueue ? ' — authorized: subdomain roots queued first, crawling + auto-testing in this run'
+            : ' — passive: listed only, not touched'),
+        reproducibleSteps: ['Query crt.sh CT logs and Wayback CDX (matchType=domain) for the domain.'],
         remediation: 'Review forgotten/staging subdomains; remove dangling DNS.' });
-      if (opts.authorized) {
-        const prioritized = [...subs].sort((a, b) =>
-          (/^(api|ws|wss|graphql)\./.test(b) ? 1 : 0) - (/^(api|ws|wss|graphql)\./.test(a) ? 1 : 0));
-        for (const sub of prioritized.slice(0, opts.maxSubdomains ?? 5)) {
-          const u = `https://${sub}/`;
-          if (!urls.includes(u)) urls.push(u);
-        }
-      }
     }
-    try {
-      const archived = await waybackPromise;
-      if (!archived) throw new Error('wayback unavailable');
-      const apiPaths = apiPathsFromUrls(archived);
-      if (apiPaths.length) reconFindings.push({ url: first, status: 'INFO', category: 'WAYBACK API RECON', severity: 'info', cwe: 'CWE-200',
-        title: 'API paths from Wayback archive', evidence: apiPaths.slice(0, 15).join(', '),
-        reproducibleSteps: ['Query Wayback CDX for archived URLs.'],
-        remediation: 'Ensure legacy API endpoints are decommissioned or authenticated.' });
-    } catch {}
+    const apiPaths = apiPathsFromUrls(archived);
+    if (apiPaths.length) reconFindings.push({ url: first, status: 'INFO', category: 'WAYBACK API RECON', severity: 'info', cwe: 'CWE-200',
+      title: 'API paths from Wayback archive', evidence: apiPaths.slice(0, 15).join(', '),
+      reproducibleSteps: ['Query Wayback CDX for archived URLs.'],
+      remediation: 'Ensure legacy API endpoints are decommissioned or authenticated.' });
+    // Surface recon immediately, not after the whole scan finishes.
+    for (const f of reconFindings) emitOnce(f);
   }
   if (crawl && first && !isLocalTarget(first)) {
     try {
@@ -1317,7 +1340,10 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
   const results = [];
   const visited = new Set();
   const normalize = (u) => { const x = new URL(u); x.hash = ''; return x.href; };
-  let frontier = urls.map((u) => ({ url: u, depth: 0 }));
+  let frontier = [
+    ...subdomainUrls.filter((u) => !urls.includes(u)).map((u) => ({ url: u, depth: 0, priority: -1 })),
+    ...urls.map((u) => ({ url: u, depth: 0 })),
+  ];
   try {
     while (frontier.length && results.length < maxPages) {
       frontier.sort((a, b) => (a.priority ?? (a.url.includes('?') || a.url.includes('/frame') || /\/level\d/.test(a.url) ? 0 : 2))

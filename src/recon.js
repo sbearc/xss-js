@@ -1,18 +1,64 @@
-/** recon.js — passive subdomain (CT logs) + tech fingerprint. */
+/** recon.js — passive subdomain (CT logs + Wayback) + tech fingerprint. */
+const cleanHost = (h) => String(h ?? '').trim().replace(/^\*\./, '').replace(/\.$/, '').toLowerCase();
 export function parseCtEntries(entries, domain) {
+  const d = cleanHost(domain);
   const subs = new Set();
   for (const e of entries ?? []) {
     for (const name of String(e.name_value ?? '').split('\n')) {
-      const clean = name.trim().replace(/^\*\./, '').toLowerCase();
-      if (clean.endsWith(domain.toLowerCase())) subs.add(clean);
+      const clean = cleanHost(name);
+      if (clean === d || clean.endsWith(`.${d}`)) subs.add(clean);
     }
   }
   return [...subs].sort();
 }
-export async function subdomainsFromCt(domain, fetchImpl = fetch) {
-  const res = await fetchImpl(`https://crt.sh/?q=%25.${encodeURIComponent(domain)}&output=json`, { signal: AbortSignal.timeout(4000) });
-  if (!res.ok) throw new Error(`crt.sh HTTP ${res.status}`);
-  return parseCtEntries(await res.json(), domain);
+export async function subdomainsFromCt(domain, fetchImpl = fetch, { timeout = 10000, retries = 1 } = {}) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetchImpl(`https://crt.sh/?q=%25.${encodeURIComponent(domain)}&output=json`,
+        { signal: AbortSignal.timeout(timeout) });
+      if (!res.ok) throw new Error(`crt.sh HTTP ${res.status}`);
+      return parseCtEntries(await res.json(), domain);
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr;
+}
+/** Extract proper subdomain hosts from archived/any URLs for a domain. */
+export function subdomainsFromUrls(urls, domain) {
+  const d = cleanHost(domain);
+  const subs = new Set();
+  for (const u of urls ?? []) {
+    try {
+      const host = cleanHost(new URL(u).hostname);
+      if (host !== d && host.endsWith(`.${d}`)) subs.add(host);
+    } catch {}
+  }
+  return [...subs].sort();
+}
+const SUB_PRIORITY = [
+  ['api'], ['ws', 'wss', 'graphql', 'socket'], ['app', 'admin', 'auth', 'dashboard', 'login', 'sso', 'portal', 'console'],
+  ['staging', 'stage', 'dev', 'test', 'beta', 'uat', 'qa', 'preprod', 'sandbox'],
+];
+export function subdomainRank(host) {
+  const label = cleanHost(host).split('.')[0];
+  const i = SUB_PRIORITY.findIndex((g) => g.includes(label));
+  return i === -1 ? SUB_PRIORITY.length : i;
+}
+export function prioritizeSubdomains(subs) {
+  return [...subs].sort((a, b) => subdomainRank(a) - subdomainRank(b) || a.localeCompare(b));
+}
+/** Merge subdomain lists from any sources: dedupe, drop apex + www (same
+ *  site as the main target), drop foreign hosts, priority order. */
+export function mergeSubdomains(lists, domain) {
+  const d = cleanHost(domain);
+  const subs = new Set();
+  for (const list of lists ?? []) {
+    for (const raw of list ?? []) {
+      const host = cleanHost(raw);
+      if (host && host !== d && host !== `www.${d}` && host.endsWith(`.${d}`)) subs.add(host);
+    }
+  }
+  return prioritizeSubdomains([...subs]);
 }
 export function techFingerprint(headers = {}, html = '') {
   const tech = [];
@@ -50,7 +96,7 @@ export function apiPathsFromUrls(urls) {
 }
 export async function waybackUrls(domain, fetchImpl = fetch) {
   const res = await fetchImpl(
-    `https://web.archive.org/cdx/search/cdx?url=${encodeURIComponent(domain)}/*&output=json&fl=original&collapse=urlkey&limit=200`, { signal: AbortSignal.timeout(4000) });
+    `https://web.archive.org/cdx/search/cdx?url=${encodeURIComponent(domain)}&matchType=domain&output=json&fl=original&collapse=urlkey&limit=500`, { signal: AbortSignal.timeout(10000) });
   if (!res.ok) throw new Error(`wayback HTTP ${res.status}`);
   const rows = await res.json();
   return rows.slice(1).map((r) => r[0]).filter(Boolean);
