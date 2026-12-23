@@ -180,7 +180,7 @@ export function verifyDomFlow(html, pageUrl, marker) {
   const errors = [];
   for (const code of scripts.slice(0, 20)) {
     try {
-      vm.runInNewContext(code, sandbox, { timeout: 500, filename: 'inline-lab-script.js', importModuleDynamically: async () => ({}) });
+      vm.runInNewContext(code.replace(/import\s*\([^)]*\)/g, 'Promise.resolve({})'), sandbox, { timeout: 500, filename: 'inline-lab-script.js' });
     } catch (err) { errors.push(String(err.message).slice(0, 120)); }
   }
   const hits = assignments.filter((a) => a.value.includes(marker));
