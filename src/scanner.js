@@ -1478,8 +1478,11 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
         ...form, fields: htmlInv.fields.filter((f) => f.formIndex === formIdx),
       }));
       let verifyTimer;
+      const domEngineKey = `domengine:${url.origin}${normalizePathname(url.pathname).replace(/\d+/g, '{n}')}`;
+      const runDomEngine = !siteCache.has(domEngineKey);
+      if (runDomEngine) siteCache.add(domEngineKey);
       verification = await Promise.race([verifyWithBrowser(rawUrl,
-        { getParams: planParams, forms: planForms, submitForms, html, csp: cspValue, headers, collectorOrigin: blindCollector?.origin ?? null, websockets: allMined.websockets, pathFixtures: runPathFixtures, adaptivePairs: adaptive, maxLength },
+        { getParams: planParams, forms: planForms, submitForms, html, jsSource: jsSources.join('\n'), domEngine: runDomEngine, csp: cspValue, headers, collectorOrigin: blindCollector?.origin ?? null, websockets: allMined.websockets, pathFixtures: runPathFixtures, adaptivePairs: adaptive, maxLength },
         { headless, timeout, evidenceDir, executablePath: chromiumPath }),
         new Promise((r) => { verifyTimer = setTimeout(() => r({ available: false, reason: 'browser verify timeout 90s per target', records: [] }), 90000); })]);
       clearTimeout(verifyTimer);
@@ -1533,6 +1536,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   coverage.fixtureRuns = verification?.available
     ? verification.records.filter((r) => /^(query|fragment):/.test(r.parameter ?? '')).length : 0;
   coverage.pathFixtures = verification?.records?.find((r) => r.category === 'PATH XSS')?.detail?.variantsExecuted ?? 0;
+  coverage.dom = verification?.domCoverage ?? null;
   coverage.hiddenParamsExecuted = verification?.available
     ? coverage.hiddenParams.filter((n) => verification.records.some((r) => r.parameter === `query:${n}`)).length : 0;
   coverage.blockers = detectBlockers({ status: page.status, finalUrl: page.finalUrl, rawUrl,
@@ -1545,7 +1549,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     remediation: 'No action; coverage is limited to the unauthenticated surface without a session.' });
   add({ status: 'INFO', category: 'COVERAGE', severity: 'info', cwe: 'CWE-200',
     title: 'Scan coverage for this target',
-    evidence: `path=${coverage.path} params found=${coverage.paramsFound} [${coverage.params.join(', ') || 'none'}] executed=${coverage.paramsExecuted} fixture-runs=${coverage.fixtureRuns}; paths discovered=[${coverage.discoveredPaths.slice(0, 30).join(', ') || 'none'}]; hiddenParams found=${coverage.hiddenParamsFound} [${coverage.hiddenParams.join(', ') || 'none'}] executed=${coverage.hiddenParamsExecuted} probed=${coverage.hiddenProbed}; forms=${coverage.forms}; apiEndpoints=${coverage.apiEndpoints}; pathFixtures=${coverage.pathFixtures}; blockers=[${coverage.blockers.join('; ') || 'none'}]`,
+    evidence: `path=${coverage.path} params found=${coverage.paramsFound} [${coverage.params.join(', ') || 'none'}] executed=${coverage.paramsExecuted} fixture-runs=${coverage.fixtureRuns}; paths discovered=[${coverage.discoveredPaths.slice(0, 30).join(', ') || 'none'}]; hiddenParams found=${coverage.hiddenParamsFound} [${coverage.hiddenParams.join(', ') || 'none'}] executed=${coverage.hiddenParamsExecuted} probed=${coverage.hiddenProbed}; forms=${coverage.forms}; apiEndpoints=${coverage.apiEndpoints}; pathFixtures=${coverage.pathFixtures}; domSources=[${(coverage.dom?.sources ?? []).join(', ') || 'none'}] domSinks=[${(coverage.dom?.sinks ?? []).join(', ') || 'none'}] domChains=${coverage.dom?.chainsConfirmed ?? 0}/${coverage.dom?.chainsTested ?? 0} confirmed/tested; blockers=[${coverage.blockers.join('; ') || 'none'}]`,
     reproducibleSteps: ['Compare discovered parameters against Chromium-executed fixtures in the report.'],
     remediation: 'No action; blockers explain zero-CONFIRMED results on hardened/authenticated sites.' });
   const rawLinks = [
@@ -2221,6 +2225,12 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
         forms: results.reduce((n, r) => n + (r.coverage?.forms ?? 0), 0),
         apiEndpoints: results.reduce((n, r) => n + (r.coverage?.apiEndpoints ?? 0), 0),
         pathFixtures: results.reduce((n, r) => n + (r.coverage?.pathFixtures ?? 0), 0),
+        domSources: [...new Set(results.flatMap((r) => r.coverage?.dom?.sources ?? []))],
+        domSinks: [...new Set(results.flatMap((r) => r.coverage?.dom?.sinks ?? []))],
+        domSanitizers: [...new Set(results.flatMap((r) => (r.coverage?.dom?.sanitizers ?? []).map((x) => x.name)))],
+        domFrameworks: [...new Set(results.flatMap((r) => (r.coverage?.dom?.frameworks ?? []).map((x) => x.name)))],
+        domChainsTested: results.reduce((n, r) => n + (r.coverage?.dom?.chainsTested ?? 0), 0),
+        domChainsConfirmed: results.reduce((n, r) => n + (r.coverage?.dom?.chainsConfirmed ?? 0), 0),
         spaRoutes: spaSummary?.routes?.length ?? 0,
         spaRequests: spaSummary?.requests?.length ?? 0,
         spaClicks: spaSummary?.clicks ?? 0,

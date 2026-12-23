@@ -307,7 +307,7 @@ async function runAutoscan(opts, c) {
       }
     },
     onFinding: (f) => {
-      if (f.status === 'INFO' && !opts.verbose && f.category !== 'SUBDOMAIN RECON' && f.category !== 'HIDDEN PARAM' && f.category !== 'PATH INVENTORY' && f.category !== 'SPA CRAWL') return;
+      if (f.status === 'INFO' && !opts.verbose && f.category !== 'SUBDOMAIN RECON' && f.category !== 'HIDDEN PARAM' && f.category !== 'PATH INVENTORY' && f.category !== 'SPA CRAWL' && f.category !== 'DOM COVERAGE') return;
       if (!textMode) return;
       // INFO repeats (same category+template, e.g. HIDDEN PARAM found
       // none on 10 paths) print once; the INFO summary line at the end
@@ -341,10 +341,10 @@ async function runAutoscan(opts, c) {
   for (const e of result.summary.errors) console.error(c.red(`[ERROR] ${e.url} - ${e.error}`));
   const s = result.summary;
   const summaryLine = `Summary: targets=${s.targets} total=${s.total} VULN=${s.VULN} POTENTIAL=${s.POTENTIAL} INFO=${s.INFO} errors=${s.errors.length}`;
-  const cats = ['REFLECTED','DOM','POSTMESSAGE','STORED','BLIND','mXSS','CSTI','HTML','CSS','SVG','MARKDOWN','SSTI','SQLI','CORS','CACHE','EXPOSURE','GRAPHQL','JWT','WEBSOCKET','UPLOAD-SVG','SERVICE-WORKER','HIDDEN-PARAM','SUBDOMAIN','JS-MINING','CLICKJACKING','CSP','COOKIE'];
+  const cats = ['REFLECTED','DOM','POSTMESSAGE','STORED','BLIND','mXSS','CSTI','HTML','CSS','SVG','MARKDOWN','SSTI','SQLI','CORS','CACHE','EXPOSURE','GRAPHQL','JWT','WEBSOCKET','UPLOAD-SVG','SERVICE-WORKER','HIDDEN-PARAM','DOM-COVERAGE','SUBDOMAIN','JS-MINING','CLICKJACKING','CSP','COOKIE'];
   console.error(c.gray(`Coverage: ${s.targets} targets, categories checked: ${cats.join(', ')}`));
   const cov = s.coverage ?? {};
-  console.error(c.gray(`Surface: params found=${cov.paramsFound ?? 0} executed=${cov.paramsExecuted ?? 0} fixture-runs=${cov.fixtureRuns ?? 0} hiddenParams found=${cov.hiddenParamsFound ?? 0} executed=${cov.hiddenParamsExecuted ?? 0} forms=${cov.forms ?? 0} apiEndpoints=${cov.apiEndpoints ?? 0} pathFixtures=${cov.pathFixtures ?? 0} paths discovered=${cov.pathsDiscovered ?? 0} scanned=${cov.pathsScanned ?? 0} spaRoutes=${cov.spaRoutes ?? 0} spaRequests=${cov.spaRequests ?? 0} spaClicks=${cov.spaClicks ?? 0} subdomains found=${cov.subdomainsFound ?? 0} queued=[${(cov.subdomainHosts ?? []).join(', ') || 'none'}] scanned=${cov.subdomainsScanned ?? 0}/${cov.subdomainsQueued ?? 0} blockers=[${(cov.blockers ?? []).join('; ') || 'none'}]`));
+  console.error(c.gray(`Surface: params found=${cov.paramsFound ?? 0} executed=${cov.paramsExecuted ?? 0} fixture-runs=${cov.fixtureRuns ?? 0} hiddenParams found=${cov.hiddenParamsFound ?? 0} executed=${cov.hiddenParamsExecuted ?? 0} forms=${cov.forms ?? 0} apiEndpoints=${cov.apiEndpoints ?? 0} pathFixtures=${cov.pathFixtures ?? 0} paths discovered=${cov.pathsDiscovered ?? 0} scanned=${cov.pathsScanned ?? 0} spaRoutes=${cov.spaRoutes ?? 0} spaRequests=${cov.spaRequests ?? 0} spaClicks=${cov.spaClicks ?? 0} domSources=[${(cov.domSources ?? []).join(',') || 'none'}] domSinks=[${(cov.domSinks ?? []).join(',') || 'none'}] domChains=${cov.domChainsConfirmed ?? 0}/${cov.domChainsTested ?? 0} subdomains found=${cov.subdomainsFound ?? 0} queued=[${(cov.subdomainHosts ?? []).join(', ') || 'none'}] scanned=${cov.subdomainsScanned ?? 0}/${cov.subdomainsQueued ?? 0} blockers=[${(cov.blockers ?? []).join('; ') || 'none'}]`));
   const infoSummary = summarizeInfoByCategory(result.findings);
   if (infoSummary.length) {
     const shown = infoSummary.slice(0, 8).map((x) => `${x.category} x${x.count}`).join(', ');
