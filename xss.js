@@ -137,7 +137,7 @@ async function dorkTargets(query) {
   if (!urls.length) {
     for (const eng of [`https://search.brave.com/search?q=${encodeURIComponent(query)}`, `https://yandex.com/search/?text=${encodeURIComponent(query)}`, `https://www.google.com/search?q=${encodeURIComponent(query)}`]) {
       const h = await fetch(eng, { headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' } }).then((r) => r.text()).catch(() => '');
-      urls = [...h.matchAll(/href="(https?:\/\/[^"]+)"/g)].map((m) => m[1]).filter((u) => !/brave|yandex|google/.test(u));
+      urls = [...h.matchAll(/href="(https?:\/\/[^"]+)"/g)].map((m) => m[1]).filter((u) => !/brave|yandex|google|yastatic/.test(u) && !/\.(png|jpg|css|js)$/.test(u));
       if (urls.length) break;
     }
   }
