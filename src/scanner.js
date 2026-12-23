@@ -44,7 +44,8 @@ import { verifyWithBrowser, VALID_TAG_EVENTS, adaptivePairs } from './browser-ve
 import { createLocalCollector } from './blind.js';
 import { mineJs, hasUrlPlaceholder, isConcreteEndpoint } from './js-mining.js';
 import { analyzeJwt, findJwts } from './jwt.js';
-import { techFingerprint, parseRobots, parseSitemap, apiPathsFromUrls, subdomainsFromCt, subdomainsFromUrls, mergeSubdomains, waybackUrls } from './recon.js';
+import { techFingerprint, parseRobots, parseSitemap, apiPathsFromUrls, subdomainsFromCt, subdomainsFromUrls, mergeSubdomains, waybackUrls, resolveWordlistSubdomains } from './recon.js';
+import { discoverHiddenParams } from './hidden-params.js';
 import { wsEchoCheck } from './ws-check.js';
 import { externalSubdomains } from './external-subdomains.js';
 import {
@@ -113,7 +114,7 @@ const PARAM_PRIORITY = /^(q|query|search|keyword|term|name|title|input|text|comm
  *  Search/redirect-ish names first so the cap never drops the juicy ones
  *  behind utm_* noise. */
 export function buildPlanParams({ getParams = [], fragmentParams = [], minedParams = [],
-  forms = [], fields = [], links = [], endpoints = [], cap = 12 } = {}) {
+  hiddenParams = [], forms = [], fields = [], links = [], endpoints = [], cap = 12 } = {}) {
   const byKey = new Map();
   const add = (name, source) => {
     if (!name || name === '(unnamed)' || name === '(raw fragment)') return;
@@ -123,9 +124,12 @@ export function buildPlanParams({ getParams = [], fragmentParams = [], minedPara
   for (const p of getParams) add(p.name, 'query');
   for (const p of fragmentParams) add(p.name ?? p, 'fragment');
   for (const name of minedParams) add(name, 'js-mined');
+  for (const name of hiddenParams) add(name?.name ?? name, 'hidden-probe');
   forms.forEach((form, i) => {
     for (const f of fields.filter((x) => x.formIndex === i)) {
-      if (f.type !== 'hidden' && f.element !== 'button') add(f.name, `form-${form.method}`);
+      // Hidden inputs are tested as parameters too (their names are surface);
+      // real form submission still preserves the original hidden values.
+      if (f.element !== 'button') add(f.name, f.type === 'hidden' ? `hidden-form-${form.method}` : `form-${form.method}`);
     }
   });
   for (const link of [...links, ...endpoints]) {
@@ -137,9 +141,10 @@ export function buildPlanParams({ getParams = [], fragmentParams = [], minedPara
       }
     } catch {}
   }
-  return [...byKey.values()]
-    .sort((a, b) => (PARAM_PRIORITY.test(b.name) ? 1 : 0) - (PARAM_PRIORITY.test(a.name) ? 1 : 0))
-    .slice(0, cap);
+  const rank = (x) => (x.source === 'hidden-probe' ? 3
+    : x.source.startsWith('hidden-form') ? 2
+    : PARAM_PRIORITY.test(x.name) ? 1 : 0);
+  return [...byKey.values()].sort((a, b) => rank(b) - rank(a)).slice(0, cap);
 }
 export function detectBlockers({ status = 200, finalUrl = '', rawUrl = '', html = '',
   csp = null, paramsFound = 0, forms = 0 } = {}) {
@@ -573,7 +578,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     htmlInv.forms.forEach((form, formIdx) => {
       if (form.method !== 'get') return;
       for (const field of htmlInv.fields.filter((f) => f.formIndex === formIdx)) {
-        if (field.type !== 'hidden' && field.element !== 'button' && field.name !== '(unnamed)' && !candidates.some((c) => c.name === field.name)) {
+        if (field.element !== 'button' && field.name !== '(unnamed)' && !candidates.some((c) => c.name === field.name)) {
           candidates.push({ name: field.name, value: '', source: 'form-get', action: form.action });
         }
       }
@@ -1202,8 +1207,40 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     }
   }
 
+  // Hidden parameter discovery (arjun-style, lab/authorized only): probe
+  // undocumented parameter names with inert markers; found names join the
+  // Chromium fixture plan below. Capped per origin so crawl floods of
+  // distinct paths cannot multiply the request budget without bound.
+  let hiddenDiscovery = { found: [], probed: 0, requests: 0 };
+  if (mode === 'lab' && opts.hiddenParams !== false) {
+    const probeKey = `hiddenparams:${url.origin}${url.pathname}`;
+    const probedPaths = [...siteCache].filter((k) => k.startsWith(`hiddenparams:${url.origin}`)).length;
+    if (!siteCache.has(probeKey) && probedPaths < (opts.maxHiddenParamPaths ?? 5)) {
+      siteCache.add(probeKey);
+      progress('hidden-params', 95, `hidden parameter discovery on ${url.pathname} (wordlist probe, inert markers)`);
+      hiddenDiscovery = await discoverHiddenParams({
+        url: rawUrl,
+        baseline: { status: page.status, text: html },
+        knownNames: [...getParams.map((x) => x.name), ...urlInfo.fragmentParams.map((x) => x.name),
+          ...allMined.params, ...htmlInv.fields.map((f) => f.name)],
+        fetchFn: (u) => fetchWithTimeout(u, { timeout: Math.min(timeout, 5000), headers }),
+        maxRequests: opts.maxHiddenParamRequests ?? 48,
+      }).catch(() => hiddenDiscovery);
+      add({ status: hiddenDiscovery.found.length ? 'POTENTIAL' : 'INFO',
+        category: 'HIDDEN PARAM', severity: hiddenDiscovery.found.length ? 'low' : 'info', cwe: 'CWE-200',
+        title: hiddenDiscovery.found.length
+          ? `${hiddenDiscovery.found.length} hidden parameter(s) discovered by wordlist probe`
+          : 'Hidden parameter probe: none discovered',
+        evidence: `probed=${hiddenDiscovery.probed} names in ${hiddenDiscovery.requests} requests; found=[${hiddenDiscovery.found.map((f) => `${f.name} (${f.evidence})`).join(', ') || 'none'}]; found parameters are executed in Chromium fixtures like documented ones`,
+        reproducibleSteps: ['Probe common parameter names with unique inert marker values; reflection or response-change differential proves the parameter exists.'],
+        remediation: 'Remove/ignore undocumented parameters; encode reflected values like documented ones.' });
+    }
+  }
   const coverage = { paramsFound: 0, paramsExecuted: 0, params: [], forms: htmlInv.forms.length,
-    apiEndpoints: allMined.endpoints.length, pathFixtures: 0, blockers: [] };
+    apiEndpoints: allMined.endpoints.length, pathFixtures: 0, blockers: [],
+    hiddenParamsFound: hiddenDiscovery.found.length, hiddenParamsExecuted: 0,
+    hiddenParams: hiddenDiscovery.found.map((f) => f.name),
+    hiddenProbed: hiddenDiscovery.probed };
   let verification = null;
   if (verify || browser) {
     if (mode !== 'lab') {
@@ -1218,9 +1255,10 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
       progress('browser-verify', 96, 'Playwright Chromium verification (detection candidates -> CONFIRMED/POTENTIAL/FALSE POSITIVE)');
       const planParams = buildPlanParams({
         getParams, fragmentParams: urlInfo.fragmentParams,
-        minedParams: allMined.params, forms: htmlInv.forms, fields: htmlInv.fields,
+        minedParams: allMined.params, hiddenParams: hiddenDiscovery.found,
+        forms: htmlInv.forms, fields: htmlInv.fields,
         links: [...html.matchAll(/href=["']([^"']+)["']/g)].map((m) => m[1]),
-        endpoints: allMined.endpoints,
+        endpoints: allMined.endpoints, cap: 16,
       });
       coverage.paramsFound = planParams.length;
       coverage.params = planParams.map((x) => `${x.source}:${x.name}`);
@@ -1306,6 +1344,8 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   coverage.paramsExecuted = verification?.available
     ? new Set(verification.records.map((r) => r.parameter).filter((x) => /^(query|fragment):/.test(x ?? ''))).size : 0;
   coverage.pathFixtures = verification?.records?.find((r) => r.category === 'PATH XSS')?.detail?.variantsExecuted ?? 0;
+  coverage.hiddenParamsExecuted = verification?.available
+    ? coverage.hiddenParams.filter((n) => verification.records.some((r) => r.parameter === `query:${n}`)).length : 0;
   coverage.blockers = detectBlockers({ status: page.status, finalUrl: page.finalUrl, rawUrl,
     html, csp: cspAssessment, paramsFound: coverage.paramsFound, forms: coverage.forms });
   if (coverage.blockers.some((b) => b.startsWith('login wall'))) add({
@@ -1316,7 +1356,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     remediation: 'No action; coverage is limited to the unauthenticated surface without a session.' });
   add({ status: 'INFO', category: 'COVERAGE', severity: 'info', cwe: 'CWE-200',
     title: 'Scan coverage for this target',
-    evidence: `params found=${coverage.paramsFound} [${coverage.params.join(', ') || 'none'}] executed=${coverage.paramsExecuted}; forms=${coverage.forms}; apiEndpoints=${coverage.apiEndpoints}; pathFixtures=${coverage.pathFixtures}; blockers=[${coverage.blockers.join('; ') || 'none'}]`,
+    evidence: `params found=${coverage.paramsFound} [${coverage.params.join(', ') || 'none'}] executed=${coverage.paramsExecuted}; hiddenParams found=${coverage.hiddenParamsFound} [${coverage.hiddenParams.join(', ') || 'none'}] executed=${coverage.hiddenParamsExecuted} probed=${coverage.hiddenProbed}; forms=${coverage.forms}; apiEndpoints=${coverage.apiEndpoints}; pathFixtures=${coverage.pathFixtures}; blockers=[${coverage.blockers.join('; ') || 'none'}]`,
     reproducibleSteps: ['Compare discovered parameters against Chromium-executed fixtures in the report.'],
     remediation: 'No action; blockers explain zero-CONFIRMED results on hardened/authenticated sites.' });
   const rawLinks = [
@@ -1452,6 +1492,8 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
   // Public passive: listed only, never touched.
   const reconFindings = [];
   const subdomainUrls = [];
+  let subdomainFound = [];
+  let subdomainQueuedHosts = [];
   const first = urls[0];
   if (first && !isLocalTarget(first) && opts.subdomains !== false) {
     const domain = new URL(first).hostname.replace(/^www\./, '');
@@ -1471,28 +1513,49 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
     const ctSubs = ctResult.status === 'fulfilled' ? ctResult.value : [];
     const archived = waybackResult.status === 'fulfilled' ? waybackResult.value : [];
     const waybackSubs = subdomainsFromUrls(archived, domain);
-    const subs = mergeSubdomains([ctSubs, waybackSubs, ...externalResults.map((r) => r.subs)], domain);
+    let subs = mergeSubdomains([ctSubs, waybackSubs, ...externalResults.map((r) => r.subs)], domain);
     const canQueue = Boolean(opts.authorized) && !opts.passive;
+    // Wordlist+DNS fallback: CT/Wayback failing and no external tools on
+    // PATH used to mean zero subdomains scanned. Resolve curated labels
+    // (wildcard-DNS guarded) whenever passive sources fill less than the
+    // queue cap. Passive mode never probes DNS: listed only.
+    let wordlistNote;
+    if (!canQueue) wordlistNote = 'wordlist=skipped-passive';
+    else if (opts.wordlistSubdomains === false) wordlistNote = 'wordlist=off';
+    else if (subs.length >= maxSubdomains) wordlistNote = 'wordlist=not-needed';
+    else {
+      const wl = await resolveWordlistSubdomains(domain, {
+        resolver: opts.dnsResolver ?? null,
+        cap: opts.wordlistCap ?? 60,
+        timeoutMs: opts.dnsTimeoutMs ?? 3000,
+        exclude: subs,
+      }).catch((e) => ({ subs: [], checked: 0, wildcard: false, error: e }));
+      wordlistNote = wl.wildcard ? 'wordlist=wildcard-dns (labels skipped)'
+        : `wordlist=${wl.subs.length} resolved/${wl.checked} checked`;
+      if (wl.subs.length) subs = mergeSubdomains([subs, wl.subs], domain);
+    }
+    subdomainFound = subs;
     const queued = canQueue ? subs.slice(0, maxSubdomains) : [];
+    subdomainQueuedHosts = queued;
     for (const sub of queued) subdomainUrls.push(`https://${sub}/`);
     const externalNote = externalResults.map((r) =>
       `${r.name}=${r.status === 'ok' ? r.subs.length : r.status}`).join(', ');
     const sourceNote = `sources: CT=${ctResult.status === 'fulfilled' ? ctSubs.length : `failed (${String(ctResult.reason?.message ?? ctResult.reason).slice(0, 80)})`}`
       + `, Wayback=${waybackResult.status === 'fulfilled' ? waybackSubs.length : `failed (${String(waybackResult.reason?.message ?? waybackResult.reason).slice(0, 80)})`}`
       + (externalNote ? `, ${externalNote}` : ', external=off')
+      + `, ${wordlistNote}`
       + (opts.verbose && externalResults.some((r) => r.status === 'not-found')
         ? `; install missing: ${externalResults.filter((r) => r.status === 'not-found').map((r) => `${r.name} (${r.install})`).join(' | ')}` : '');
-    if (ctResult.status === 'rejected' && waybackResult.status === 'rejected' && !subs.length) {
+    if (!subs.length) {
       reconFindings.push({ url: first, status: 'INFO', category: 'SUBDOMAIN RECON', severity: 'info', cwe: 'CWE-200',
-        title: 'Subdomain discovery failed (all sources), main domain only',
-        evidence: `${sourceNote}; found=0; queued=0`,
+        title: 'Subdomain discovery found none (all sources), main domain only',
+        evidence: `${sourceNote}; found=0 [none]; queued=0 [none]`,
         reproducibleSteps: ['Query crt.sh CT logs and Wayback CDX (matchType=domain) for the domain.'],
         remediation: 'Retry later; CT/Wayback outages do not affect the main-domain scan.' });
     } else {
       reconFindings.push({ url: first, status: 'INFO', category: 'SUBDOMAIN RECON', severity: 'info', cwe: 'CWE-200',
         title: `${subs.length} subdomains found, ${queued.length} queued for scan`,
-        evidence: `${sourceNote}; found=${subs.length}; queued=${queued.length} (max ${maxSubdomains})`
-          + (subs.length ? `; ${subs.slice(0, 20).join(', ')}` : '')
+        evidence: `${sourceNote}; found=${subs.length} [${subs.slice(0, 20).join(', ') || 'none'}]; queued=${queued.length} [${queued.join(', ') || 'none'}] (max ${maxSubdomains})`
           + (canQueue ? ' — authorized: subdomain roots queued first, crawling + auto-testing in this run'
             : ' — passive: listed only, not touched'),
         reproducibleSteps: ['Query crt.sh CT logs and Wayback CDX (matchType=domain) for the domain.'],
@@ -1622,7 +1685,12 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
         forms: results.reduce((n, r) => n + (r.coverage?.forms ?? 0), 0),
         apiEndpoints: results.reduce((n, r) => n + (r.coverage?.apiEndpoints ?? 0), 0),
         pathFixtures: results.reduce((n, r) => n + (r.coverage?.pathFixtures ?? 0), 0),
+        hiddenParamsFound: results.reduce((n, r) => n + (r.coverage?.hiddenParamsFound ?? 0), 0),
+        hiddenParamsExecuted: results.reduce((n, r) => n + (r.coverage?.hiddenParamsExecuted ?? 0), 0),
+        subdomainsFound: subdomainFound.length,
         subdomainsQueued: subdomainUrls.length,
+        subdomainHosts: subdomainQueuedHosts,
+        subdomainsScanned: results.filter((r) => subdomainUrls.includes(r.url)).length,
         blockers: [...new Set(results.flatMap((r) => r.coverage?.blockers ?? []))],
       },
       targets: results.length,

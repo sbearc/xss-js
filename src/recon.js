@@ -102,6 +102,68 @@ export async function waybackUrls(domain, fetchImpl = fetch) {
   return rows.slice(1).map((r) => r[0]).filter(Boolean);
 }
 
-import { lookup } from 'node:dns/promises';
-const COMMON_SUBS = ['api','www','docs','app','dev','staging','stage','admin','auth','sso','login','ws','wss','socket','graphql','cdn','static','assets','media','img','images','upload','uploads','files','mail','smtp','imap','blog','news','support','help','status','beta','alpha','test','testing','qa','uat','preprod','prod','internal','intranet','vpn','remote','portal','dashboard','panel','console','manage','management','crm','erp','shop','store','checkout','pay','payment','billing','invoice','wallet','bank','secure','security','account','accounts','user','users','profile','community','forum','chat','meet','video','stream','live','tv','radio','podcast','learn','academy','school','course','jobs','careers','hr','people','team','about','press','partners','affiliate','developers','developer','sdk','cli','git','gitlab','jenkins','ci','build','deploy','monitor','metrics','analytics','data','db','database','redis','elastic','search','solr','backup','storage','s3','ftp','ssh','proxy','gateway','edge','origin','cache','lb','node','server','host','cloud','aws','azure','gcp','k8s','docker','registry','repo','packages','npm','pypi','maven','artifacts','releases','download','downloads','update','updates','version','legacy','old','new','v1','v2','v3','mobile','m','ios','android','desktop','web','frontend','backend','service','services','micro','worker','queue','cron','scheduler','webhook','webhooks','callback','oauth','openid','saml','ldap','radius','dns','ns1','ns2','mx','txt','spf','dkim','dmarc','autodiscover','owa','exchange','sharepoint','jira','confluence','wiki','kb','knowledge','training','demo','sandbox','playground','lab','labs','research','ai','ml','bot','agent','assistant','chatbot','voice','speech','translate','maps','geo','location','weather','finance','crypto','blockchain','nft','token','exchange2','trade','trading','market','price','chart','charts','graph','report','reports','export','import','sync','backup2','archive','vault','key','keys','cert','ssl','tls','firewall','waf','ids','ips','siem','soc','noc','ops','devops','sre','platform','infra','infrastructure','network','lan','wan','wifi','iot','device','devices','sensor','camera','printer','scanner','phone','voip','pbx','sip','webrtc','turn','stun','relay','mirror','replica','primary','secondary','master','slave','leader','follower','cluster','shard','partition','region','zone','datacenter','dc','site','sites','location2','office','branch','hq','corp','enterprise','business','customer','customers','client','clients','vendor','supplier','partner2','reseller','distributor','franchise','retail','wholesale','inventory','warehouse','logistics','shipping','delivery','tracking','order','orders','product','products','catalog','category','brand','brands','promo','offer','offers','deal','deals','coupon','coupons','gift','gifts','reward','rewards','loyalty','points','membership','member','members','subscription','subscriptions','plan','plans','pricing','price2','quote','quotes','estimate','proposal','contract','contracts','legal','privacy','terms','policy','policies','compliance','audit','risk','fraud','aml','kyc','identity','verification','verify','confirm','activate','reset','password','forgot','recover','recovery','unlock','lock','suspend','ban','report2','abuse','spam','phishing','malware','virus','threat','vuln','vulnerability','pentest','bug','bugs','issue','issues','ticket','tickets','incident','incidents','alert','alerts','notification','notifications','message','messages','inbox','outbox','sent','draft','trash','spam2','junk','archive2','folder','folders','label','labels','tag','tags','category2','search2','filter','sort','view','list','grid','table','chart2','dashboard2','widget','widgets','component','components','module','modules','plugin','plugins','theme','themes','template','templates','layout','layouts','design','designs','brand2','logo','logos','icon','icons','image2','images2','photo','photos','gallery','album','albums','video2','videos','audio2','music','song','songs','playlist','playlists','podcast2','episode','episodes','book','books','ebook','ebooks','course2','courses','lesson','lessons','quiz','quizzes','exam','exams','test2','tests','grade','grades','student','students','teacher','teachers','class','classes','school2','university','college','campus','library','libraries','museum','museums','event','events','conference','conferences','webinar','webinars','meetup','meetups','workshop','workshops','seminar','seminars','summit','summits','expo','expos','fair','fairs','show','shows','concert','concerts','festival','festivals','game','games','gaming','play','player','players','team2','teams','league','leagues','tournament','tournaments','match','matches','score','scores','stats','statistics','ranking','rankings','leaderboard','leaderboards'];
-export async function subdomainsFromWordlist(domain) { return []; } // no guessing: CT + Wayback only
+/** Curated wordlist for DNS fallback when CT/Wayback/external tools yield
+ *  fewer subdomains than the queue cap (or nothing at all — the common case
+ *  when crt.sh is rate-limited and subfinder/Sublist3r/SubDomz are not
+ *  installed). ~60 high-value labels, priority order. */
+export const COMMON_SUBS = [
+  'api', 'app', 'admin', 'auth', 'dashboard', 'staging', 'dev', 'www', 'mail',
+  'cdn', 'static', 'docs', 'blog', 'shop', 'portal', 'login', 'sso', 'ws',
+  'graphql', 'wss', 'socket', 'stage', 'test', 'beta', 'qa', 'uat', 'preprod',
+  'sandbox', 'console', 'panel', 'account', 'accounts', 'secure', 'pay',
+  'payment', 'billing', 'checkout', 'store', 'assets', 'media', 'files',
+  'upload', 'images', 'support', 'help', 'status', 'internal', 'vpn',
+  'remote', 'developers', 'git', 'ci', 'monitor', 'metrics', 'analytics',
+  'mobile', 'm', 'web', 'backend', 'frontend', 'service', 'search', 'news',
+  'forum', 'chat', 'video', 'learn', 'crm', 'erp', 'wallet', 'bank',
+];
+async function dnsPool(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, items.length || 1)) }, async () => {
+    while (next < items.length) { const i = next++; results[i] = await fn(items[i], i); }
+  }));
+  return results;
+}
+/**
+ * Resolve wordlist labels via DNS (A/AAAA/CNAME through lookup). Wildcard
+ * DNS is detected first with a random label: if that resolves, every label
+ * would "exist" and wordlist results are meaningless, so none are returned.
+ * @returns {{subs:string[], checked:number, wildcard:boolean}}
+ */
+export async function resolveWordlistSubdomains(domain, {
+  resolver = null, words = COMMON_SUBS, cap = 60, concurrency = 10,
+  timeoutMs = 3000, exclude = [],
+} = {}) {
+  const d = cleanHost(domain);
+  const resolve = resolver ?? (async (host) => {
+    const { lookup } = await import('node:dns/promises');
+    return lookup(host, { all: true });
+  });
+  const tryResolve = async (host) => {
+    let timer;
+    try {
+      const out = await Promise.race([
+        Promise.resolve().then(() => resolve(host)),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('dns timeout')), timeoutMs); }),
+      ]);
+      return Array.isArray(out) ? out.length > 0 : Boolean(out);
+    } catch { return false; } finally { clearTimeout(timer); }
+  };
+  const wildcardLabel = `xssjs-wildcard-${Math.random().toString(36).slice(2, 10)}`;
+  if (await tryResolve(`${wildcardLabel}.${d}`)) {
+    return { subs: [], checked: 0, wildcard: true };
+  }
+  const excluded = new Set(exclude.map((h) => cleanHost(h)));
+  const labels = [...new Set(words.map((w) => cleanHost(w)))]
+    .filter((w) => w && !excluded.has(`${w}.${d}`))
+    .slice(0, cap);
+  const hits = await dnsPool(labels, concurrency, async (label) => {
+    const host = `${label}.${d}`;
+    return (await tryResolve(host)) ? host : null;
+  });
+  return { subs: prioritizeSubdomains(hits.filter(Boolean)), checked: labels.length, wildcard: false };
+}
+export async function subdomainsFromWordlist(domain, opts = {}) {
+  return (await resolveWordlistSubdomains(domain, opts)).subs;
+}

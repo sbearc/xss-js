@@ -53,6 +53,7 @@ export const TAXONOMY = {
   'CSP': { cwe: 'CWE-693', confirmedSeverity: 'low', proof: 'policy-observation', note: 'Missing/weak CSP is defense-in-depth weakness, never an XSS finding by itself.' },
   'COOKIE': { cwe: 'CWE-1004', confirmedSeverity: 'low', proof: 'attribute-observation', note: 'Missing HttpOnly matters only with a separate XSS.' },
   'INVENTORY': { cwe: 'CWE-200', confirmedSeverity: 'info', proof: 'observation', note: 'Attack-surface inventory.' },
+  'HIDDEN PARAM': { cwe: 'CWE-200', confirmedSeverity: 'low', proof: 'marker-differential', note: 'Undocumented parameter proven to exist by inert-marker reflection/response-change; XSS still needs fixture execution.' },
   'COVERAGE': { cwe: 'CWE-200', confirmedSeverity: 'info', proof: 'observation', note: 'Scan coverage summary.' },
   'LOGIN WALL': { cwe: 'CWE-200', confirmedSeverity: 'info', proof: 'observation', note: 'Authenticated surface not reached.' },
   'JS-RECON PATTERN': { cwe: 'CWE-200', confirmedSeverity: 'info', proof: 'observation', note: 'Static pattern only; no LAN scan.' },

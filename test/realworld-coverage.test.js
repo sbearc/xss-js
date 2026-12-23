@@ -24,7 +24,7 @@ test('buildPlanParams: all sources reach the plan, juicy names first', () => {
     'form-get:name', 'form-post:comment', 'link:sort', 'fragment:query', 'link:redirect']) {
     assert.ok(labels.includes(want), `${want} missing from ${labels}`);
   }
-  assert.ok(!labels.some((l) => l.endsWith(':csrf')), 'hidden fields excluded');
+  assert.ok(labels.includes('hidden-form-post:csrf'), `hidden field in plan: ${labels}`);
   // Priority: search/q/redirect/callback ahead of utm noise.
   assert.ok(labels.indexOf('fragment:q') < labels.indexOf('query:utm_source'), labels.join(','));
   assert.ok(labels.indexOf('link:redirect') < labels.indexOf('query:utm_medium'), labels.join(','));

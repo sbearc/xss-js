@@ -77,7 +77,7 @@ test('scanUrls: Wayback subdomains queued and scanned even when CT fails', async
       ...Array.from({ length: 5 }, (_, i) => `https://example.test/page${i}?q=${i}`)];
     const r = await scanUrls(urls, {
       authorized: true, crawl: false, verify: false, browser: null, blind: false,
-      submitForms: false, timeout: 2000, concurrency: 3, maxPages: 4, maxSubdomains: 10,
+      submitForms: false, timeout: 2000, concurrency: 3, maxPages: 4, maxSubdomains: 10, wordlistSubdomains: false,
     }, { onFinding: (f) => live.push(f) });
     const scanned = r.targets.map((t) => t.url);
     assert.ok(scanned.includes('https://api.example.test/'), JSON.stringify(scanned));
@@ -87,7 +87,7 @@ test('scanUrls: Wayback subdomains queued and scanned even when CT fails', async
     assert.ok(recon, 'SUBDOMAIN RECON finding present');
     assert.match(recon.evidence, /CT=failed/);
     assert.match(recon.evidence, /Wayback=3/);
-    assert.match(recon.evidence, /found=2; queued=2/);
+    assert.match(recon.evidence, /found=2 \[api\.example\.test, app\.example\.test\]; queued=2 \[api\.example\.test, app\.example\.test\]/);
     assert.ok(live.some((f) => f.category === 'SUBDOMAIN RECON'), 'recon emitted live');
   } finally {
     globalThis.fetch = originalFetch;
@@ -113,7 +113,8 @@ test('scanUrls passive: subdomains listed only, never queued', async () => {
     assert.ok(!r.targets.some((t) => t.url.includes('api.example.test')));
     assert.ok(!fetched.some((u) => u.startsWith('https://api.example.test/')));
     const recon = r.findings.find((f) => f.category === 'SUBDOMAIN RECON');
-    assert.match(recon.evidence, /found=1; queued=0/);
+    assert.match(recon.evidence, /found=1 \[api\.example\.test\]; queued=0 \[none\]/);
+    assert.match(recon.evidence, /wordlist=skipped-passive/);
     assert.match(recon.evidence, /passive: listed only/);
   } finally {
     globalThis.fetch = originalFetch;
@@ -157,7 +158,7 @@ test('external tools: fake subfinder/sublist3r on PATH parsed+merged+queued, sub
     const r = await scanUrls(['https://example.test/?q=1'], {
       authorized: true, crawl: false, verify: false, browser: null, blind: false,
       submitForms: false, timeout: 2000, concurrency: 3, maxPages: 10,
-      externalEnv: env, externalTimeoutMs: 5000,
+      externalEnv: env, externalTimeoutMs: 5000, wordlistSubdomains: false,
     });
     const scanned = r.targets.map((t) => t.url);
     for (const host of ['api', 'app', 'blog']) {
@@ -167,7 +168,7 @@ test('external tools: fake subfinder/sublist3r on PATH parsed+merged+queued, sub
     assert.match(recon.evidence, /subfinder=2/);
     assert.match(recon.evidence, /sublist3r=2/);
     assert.match(recon.evidence, /subdomz=not-found/);
-    assert.match(recon.evidence, /found=3; queued=3/);
+    assert.match(recon.evidence, /found=3 \[[^\]]+\]; queued=3 \[[^\]]+\]/);
   } finally {
     globalThis.fetch = originalFetch;
   }

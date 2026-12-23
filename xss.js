@@ -39,7 +39,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const key = a.slice(2);
-      if (['json', 'polyglot', 'no-color', 'help', 'injections', 'probes', 'authorized', 'passive', 'submit-forms', 'verify', 'headless', 'headed', 'no-verify', 'no-report', 'no-crawl', 'no-subdomains', 'no-external-subdomains', 'no-update', 'check-update', 'verbose', 'passive'].includes(key)) opts[key] = true;
+      if (['json', 'polyglot', 'no-color', 'help', 'injections', 'probes', 'authorized', 'passive', 'submit-forms', 'verify', 'headless', 'headed', 'no-verify', 'no-report', 'no-crawl', 'no-subdomains', 'no-external-subdomains', 'no-hidden-params', 'no-wordlist-subdomains', 'no-update', 'check-update', 'verbose', 'passive'].includes(key)) opts[key] = true;
       else opts[key] = argv[++i];
     } else opts._.push(a);
   }
@@ -63,7 +63,13 @@ verification + evidence + JSON/HTML reports):
                                       10; --no-subdomains to disable). Installed
                                       subfinder/Sublist3r/SubDomz on PATH are
                                       used too (--no-external-subdomains to skip;
-                                      never auto-installed)
+                                      never auto-installed). Wordlist+DNS
+                                      fallback fills the queue when passive
+                                      sources find too few
+                                      (--no-wordlist-subdomains to skip).
+                                      Hidden parameters are probed arjun-style
+                                      with inert markers and executed like
+                                      documented ones (--no-hidden-params).
 
 Commands:
   autoscan --url <url>[,<url>...]     Same automatic scan, explicit command form
@@ -240,6 +246,8 @@ async function runAutoscan(opts, c) {
     subdomains: !opts['no-subdomains'],
     maxSubdomains: Number(opts['max-subdomains'] ?? 10),
     externalSubdomains: !opts['no-external-subdomains'],
+    wordlistSubdomains: !opts['no-wordlist-subdomains'],
+    hiddenParams: !opts['no-hidden-params'],
     verbose: Boolean(opts.verbose),
     // One command runs everything: detection + Chromium verification +
     // evidence + reports are automatic. Opt out with --no-verify/--no-report.
@@ -265,7 +273,7 @@ async function runAutoscan(opts, c) {
       }
     },
     onFinding: (f) => {
-      if (f.status === 'INFO' && !opts.verbose && f.category !== 'SUBDOMAIN RECON') return;
+      if (f.status === 'INFO' && !opts.verbose && f.category !== 'SUBDOMAIN RECON' && f.category !== 'HIDDEN PARAM') return;
       if (!textMode) return;
       const color = f.status === 'VULN' ? c.red : f.status === 'POTENTIAL' ? c.yellow : c.gray;
       progress.print(() => {
@@ -293,7 +301,7 @@ async function runAutoscan(opts, c) {
   const cats = ['REFLECTED','DOM','POSTMESSAGE','STORED','BLIND','mXSS','CSTI','HTML','CSS','SVG','MARKDOWN','SSTI','SQLI','CORS','CACHE','EXPOSURE','GRAPHQL','JWT','WEBSOCKET','UPLOAD-SVG','SERVICE-WORKER','HIDDEN-PARAM','SUBDOMAIN','JS-MINING','CLICKJACKING','CSP','COOKIE'];
   console.error(c.gray(`Coverage: ${s.targets} targets, categories checked: ${cats.join(', ')}`));
   const cov = s.coverage ?? {};
-  console.error(c.gray(`Surface: params found=${cov.paramsFound ?? 0} executed=${cov.paramsExecuted ?? 0} forms=${cov.forms ?? 0} apiEndpoints=${cov.apiEndpoints ?? 0} pathFixtures=${cov.pathFixtures ?? 0} subdomainsQueued=${cov.subdomainsQueued ?? 0} blockers=[${(cov.blockers ?? []).join('; ') || 'none'}]`));
+  console.error(c.gray(`Surface: params found=${cov.paramsFound ?? 0} executed=${cov.paramsExecuted ?? 0} hiddenParams found=${cov.hiddenParamsFound ?? 0} executed=${cov.hiddenParamsExecuted ?? 0} forms=${cov.forms ?? 0} apiEndpoints=${cov.apiEndpoints ?? 0} pathFixtures=${cov.pathFixtures ?? 0} subdomains found=${cov.subdomainsFound ?? 0} queued=[${(cov.subdomainHosts ?? []).join(', ') || 'none'}] scanned=${cov.subdomainsScanned ?? 0}/${cov.subdomainsQueued ?? 0} blockers=[${(cov.blockers ?? []).join('; ') || 'none'}]`));
   console.error(c.gray('Chain: crawl -> subdomain/JS/API mining -> params -> 97 fixtures Chromium execute -> CONFIRMED/POTENTIAL -> PoC link -> reports'));
   if (!opts.out && format === 'text' && !opts['no-report']) {
     const { mkdir, rm } = await import('node:fs/promises');
