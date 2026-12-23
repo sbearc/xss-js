@@ -131,6 +131,13 @@ async function dorkTargets(query) {
     const b = await fetch(`https://www.bing.com/search?q=${encodeURIComponent(query)}`, { headers: { 'user-agent': 'Mozilla/5.0' } }).then((r) => r.text()).catch(() => '');
     urls = [...b.matchAll(/href="(https?:\/\/[^"]+)"/g)].map((m) => m[1]).filter((u) => !/bing|microsoft/.test(u));
   }
+  if (!urls.length) {
+    for (const eng of [`https://search.brave.com/search?q=${encodeURIComponent(query)}`, `https://yandex.com/search/?text=${encodeURIComponent(query)}`, `https://www.google.com/search?q=${encodeURIComponent(query)}`]) {
+      const h = await fetch(eng, { headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' } }).then((r) => r.text()).catch(() => '');
+      urls = [...h.matchAll(/href="(https?:\/\/[^"]+)"/g)].map((m) => m[1]).filter((u) => !/brave|yandex|google/.test(u));
+      if (urls.length) break;
+    }
+  }
   console.error(`dork: ${query} -> ${urls.length} targets`);
   const site = /site:([\w.-]+)/.exec(query)?.[1];
   const scoped = site ? urls.filter((u) => { try { return new URL(u).hostname.endsWith(site); } catch { return false; } }) : urls;
