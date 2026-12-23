@@ -171,3 +171,24 @@ test('identical shell pages: deep scan skipped, no repeated DOM FP', async () =>
     await new Promise((r) => server.close(r));
   }
 });
+
+test('dedupe + content hash generic: any dynamic id, any origin/path', () => {
+  const mk = (url, id) => ({
+    status: 'POTENTIAL', category: 'DOM XSS', url, parameter: null,
+    title: 'DOM source-to-sink flow hint (variable-flow)',
+    evidence: `innerHTML: el.innerHTML = banner${id} [reachability=conditional]`,
+  });
+  const deduped = dedupeFindings([
+    mk('https://shop.example.test/', '9988776655'),
+    mk('https://shop.example.test/cart', '1122334455'),
+    mk('https://shop.example.test/checkout', '9988776655'),
+    mk('https://blog.example.test/', '9988776655'),
+  ]);
+  assert.equal(deduped.length, 2, JSON.stringify(deduped));
+  assert.equal(deduped.find((f) => f.occurrences === 3).affectedUrls.length, 3);
+  const shell = (id, nonce) => `<html><body><div id="widget${id}" nonce="${nonce}"></div>same shell</body></html>`;
+  assert.equal(
+    contentHash(shell('1234567890', 'abcdef123456')),
+    contentHash(shell('9876543210', '123456abcdef')));
+  assert.notEqual(contentHash(shell('1234567890', 'x')), contentHash('<html><body>different page</body></html>'));
+});

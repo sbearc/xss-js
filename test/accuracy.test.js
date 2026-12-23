@@ -242,3 +242,23 @@ test('FP regression: paydo georedirect constant insertAdjacentHTML + GTM loader'
   const evilTail = sinkReachability("j.src = 'https://www.googletagmanager.com/gtm.js?id=' + location.hash;");
   assert.ok(!evilTail.some((r) => r.reachability === 'trusted-loader'));
 });
+
+test('FP regression generic: constant sinks + analytics loaders on any site', () => {
+  const code = [
+    "var q = new URLSearchParams(location.search).get('q');",
+    "el.innerHTML = '<div class=\"banner123456789\">Sale</div>';",
+    "el.outerHTML = '<section>static</section>';",
+    "document.write('<p>cookie notice</p>');",
+    "eval('1+1');",
+    "box.insertAdjacentHTML('beforeend', '<style>.x{opacity:1}</style>');",
+    "s.src = 'https://connect.facebook.net/en_US/fbevents.js?id=' + pixelId;",
+    "h.src = 'https://static.hotjar.com/c/hotjar-' + siteId + '.js';",
+    "a.src = 'https://cdn.segment.com/analytics.js/v1/' + writeKey + '/analytics.min.js';",
+    "p.src = 'https://plausible.io/js/script.js';",
+  ].join('\n');
+  assert.equal(scanDom(code).flowHints.length, 0, JSON.stringify(scanDom(code).flowHints));
+  assert.equal(potentials(`<script>${code}</script>`, 'https://shop.example.test/').length, 0);
+  // Same sinks with a real source stay flow hints, on any site.
+  const tp = scanDom("var q = location.hash;\nel.innerHTML = q;\ndocument.write(location.search);");
+  assert.ok(tp.flowHints.length >= 2, JSON.stringify(tp.flowHints));
+});

@@ -105,12 +105,12 @@ export async function pool(items, concurrency, fn) {
   return results;
 }
 
-/** Normalize evidence for cross-page dedupe: dynamic ids (georedirect<digits>),
+/** Normalize evidence for cross-page dedupe: dynamic ids (word<digits>),
  *  marker tokens, long hex/number runs and URLs collapse to placeholders, so
  *  the same sink/snippet on /, /comments, /wp-login.php is ONE finding. */
 export function normalizeEvidenceText(value) {
   return String(value ?? '').toLowerCase()
-    .replace(/georedirect\d+/g, 'georedirect#')
+    .replace(/([a-z][a-z0-9_-]*?)\d{6,}/g, '$1#')
     .replace(/hemkel_[a-z0-9_-]+/g, 'hemkel_marker')
     .replace(/\b[0-9a-f]{16,}\b/g, '#hex')
     .replace(/\d{6,}/g, '#')
@@ -148,8 +148,8 @@ export function formatFindingLine(f) {
  *  for /wp-admin/, /phpmyadmin, /cgi-bin, … hash identically. */
 export function contentHash(html) {
   const normalized = String(html ?? '')
-    .replace(/georedirect\d+/gi, 'georedirect#')
     .replace(/(nonce|csrf|_token|authenticity_token)(["'=:\s]+)[A-Za-z0-9._-]{8,}/gi, '$1$2#')
+    .replace(/([a-z][a-z0-9_-]*?)\d{6,}/gi, '$1#')
     .replace(/\b[0-9a-f]{32,}\b/gi, '#hex')
     .replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/g, '#date')
     .replace(/\d{10,}/g, '#')
