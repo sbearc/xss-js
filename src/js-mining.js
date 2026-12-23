@@ -18,7 +18,7 @@ const NON_HTML_EXT = /\.(?:xml|rss|atom|css|png|jpe?g|gif|svg|ico|woff2?|ttf|map
 export function isConcreteEndpoint(value) {
   const text = String(value ?? '');
   return Boolean(text) && !hasUrlPlaceholder(text) && !NON_HTML_EXT.test(text)
-    && !/(?:sitemap|robots|feed|rss|atom)/i.test(text.split('?')[0]);
+    && !/(?:^|\/)(?:sitemap|robots|feed|rss|atom)(?:[./]|$)/i.test(text.split('?')[0]);
 }
 export function mineJs(source, sourceUrl = '') {
   const endpoints = new Set();

@@ -44,8 +44,9 @@ import { verifyWithBrowser, VALID_TAG_EVENTS, adaptivePairs } from './browser-ve
 import { createLocalCollector } from './blind.js';
 import { mineJs, hasUrlPlaceholder, isConcreteEndpoint } from './js-mining.js';
 import { analyzeJwt, findJwts } from './jwt.js';
-import { techFingerprint, parseRobots, parseSitemap, apiPathsFromUrls, subdomainsFromCt, subdomainsFromUrls, mergeSubdomains, waybackUrls, resolveWordlistSubdomains } from './recon.js';
-import { discoverHiddenParams } from './hidden-params.js';
+import { techFingerprint, parseRobots, parseSitemap, apiPathsFromUrls, subdomainsFromCt, subdomainsFromUrls, mergeSubdomains, waybackUrls, resolveWordlistSubdomains, passiveSubdomainSources, publicSuffixNote, httpResponseDiffers } from './recon.js';
+import { COMMON_PATHS, normalizePathname, pathParamsOf, pathTemplate, expandSiblingRoutes, extractPathsFromHtml, extractPathsFromJs, extractPathsFromUrls, mergeRoutes, routeScore } from './routes.js';
+import { discoverHiddenParams, hiddenParamPathScore } from './hidden-params.js';
 import { wsEchoCheck } from './ws-check.js';
 import { externalSubdomains } from './external-subdomains.js';
 import {
@@ -411,7 +412,17 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     || /^\s*(<!doctype|<html)/i.test(html);
   if (contentCache && isHtmlPage && html.length > 0) {
     const hash = contentHash(html);
-    const cacheKey = `${url.origin}|${page.status}|${hash}`;
+    // Duplicate-shell skip must not throw away routes whose parameter or
+    // frame surface differs: query names, fragment params and numeric/
+    // level/frame paths are part of the identity. Plain SPA shell paths
+    // with the same template still collapse to one deep scan.
+    const surfaceKey = [
+      [...url.searchParams.keys()].sort().join(','),
+      url.hash.includes('?') ? [...new URLSearchParams(url.hash.slice(url.hash.indexOf('?') + 1)).keys()].sort().join(',') : '',
+      pathParamsOf(url.pathname).length || /(?:frame|level\d)/i.test(url.pathname)
+        ? normalizePathname(url.pathname) : pathTemplate(url.pathname),
+    ].join('|');
+    const cacheKey = `${url.origin}|${page.status}|${hash}|${surfaceKey}`;
     const firstUrl = contentCache.get(cacheKey);
     if (firstUrl && firstUrl !== rawUrl) {
       progress('duplicate-content', 100,
@@ -424,11 +435,17 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
         remediation: 'No action; identical shell/template pages are scanned once per origin.',
       });
       const deduped = dedupeFindings(findings);
+      const dupRoutes = mergeRoutes([extractPathsFromHtml(html, rawUrl)]);
       return {
         url: rawUrl, mode, local, authorized: Boolean(authorized),
         inventory: { status: page.status, finalUrl: page.finalUrl, durationMs: page.durationMs,
           duplicateOf: firstUrl, contentHash: hash },
-        links: [], mined: { endpoints: [], params: [], websockets: [] }, engines: [],
+        links: dupRoutes.map((r) => new URL(r.path, rawUrl).href),
+        routes: dupRoutes,
+        coverage: { path: normalizePathname(url.pathname), paramsFound: 0, paramsExecuted: 0,
+          forms: 0, pathParams: pathParamsOf(url.pathname), discoveredPaths: dupRoutes.map((r) => r.path),
+          duplicateOf: firstUrl },
+        mined: { endpoints: [], params: [], websockets: [] }, engines: [],
         findings: deduped,
         summary: { VULN: 0, POTENTIAL: 0, INFO: deduped.length, total: deduped.length },
         verification: null,
@@ -758,13 +775,15 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   const scriptSrcs = [...html.matchAll(/<script[^>]+src=["']([^"']+)["']/g)].map((m) => m[1]);
   const inlineJs = [...html.matchAll(/<script(?![^>]+src)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join('\n');
   const mined = [mineJs(inlineJs, rawUrl)];
+  const jsSources = [inlineJs];
+  const resourcePaths = [];
   if (mode === 'lab') {
     for (const src of scriptSrcs.slice(0, 8)) {
       try {
         const jsUrl = new URL(src, rawUrl);
         if (jsUrl.origin !== url.origin) continue;
         const jsRes = await fetchWithTimeout(jsUrl.href, { timeout, headers });
-        if (jsRes.ok) mined.push(mineJs(jsRes.text, jsUrl.href));
+        if (jsRes.ok) { mined.push(mineJs(jsRes.text, jsUrl.href)); jsSources.push(jsRes.text); }
       } catch {}
     }
     // API resources: robots, sitemap, well-known, OpenAPI (once per origin)
@@ -773,7 +792,8 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     for (const path of ['/robots.txt', '/sitemap.xml']) {
       const r = await fetchWithTimeout(new URL(path, rawUrl).href, { timeout, headers });
       if (!r.ok) continue;
-      const found = path.includes('robots') ? parseRobots(r.text) : apiPathsFromUrls(parseSitemap(r.text));
+      const found = path.includes('robots') ? parseRobots(r.text) : parseSitemap(r.text);
+      resourcePaths.push(...found);
       for (const f of found) if (/\/(api|graphql|v\d+)\//.test(f)) minedEndpoints.add(f);
     }
     for (const path of ['/openapi.json', '/swagger.json', '/api-docs', '/.well-known/openapi.json']) {
@@ -818,6 +838,24 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     params: [...new Set(mined.flatMap((m) => m.params))],
     websockets: [...new Set(mined.flatMap((m) => m.websockets))],
   };
+  // Route/path discovery: HTML links + form actions (any method), JS
+  // string literals (absolute + relative), mined endpoints, robots/
+  // sitemap paths. Sibling expansion + common-path probing happen in
+  // scanUrls where the crawl budget lives.
+  const discoveredRoutes = mergeRoutes([
+    extractPathsFromHtml(html, rawUrl),
+    ...jsSources.map((src) => extractPathsFromJs(src, rawUrl)),
+    extractPathsFromUrls([...allMined.endpoints, ...resourcePaths], rawUrl),
+    [{ path: normalizePathname(url.pathname), url: rawUrl, source: 'target' }],
+  ]);
+  const ownPathParams = pathParamsOf(url.pathname);
+  if (discoveredRoutes.length > 1 || ownPathParams.length) add({
+    status: 'INFO', category: 'ROUTE DISCOVERY', severity: 'info', cwe: 'CWE-200',
+    title: `${discoveredRoutes.length} route(s) identified from this page`,
+    evidence: `paths=[${discoveredRoutes.slice(0, 30).map((r) => r.path + (r.pathParams.length ? ` (${r.pathParams.map((x) => x.template).join(',')})` : '')).join(', ')}]`
+      + (ownPathParams.length ? `; pathParams here=[${ownPathParams.map((x) => `${x.template}=${x.value}`).join(', ')}]` : ''),
+    reproducibleSteps: ['Extract href/src/form-action and JS string-literal paths; numeric/ID segments are path parameters.'],
+    remediation: 'No action; discovered routes feed the crawl and path-parameter checks.' });
   if (allMined.endpoints.length) add({
     status: 'INFO', category: 'JS MINING', severity: 'info', cwe: 'CWE-200',
     title: 'Endpoints mined from JS/resources',
@@ -1209,13 +1247,19 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
 
   // Hidden parameter discovery (arjun-style, lab/authorized only): probe
   // undocumented parameter names with inert markers; found names join the
-  // Chromium fixture plan below. Capped per origin so crawl floods of
-  // distinct paths cannot multiply the request budget without bound.
+  // Chromium fixture plan below. Budget goes to surface paths first
+  // (query/form/API/level/frame/...); plain paths score 0 and are skipped
+  // so the per-origin cap survives until a real surface is crawled.
   let hiddenDiscovery = { found: [], probed: 0, requests: 0 };
+  let hiddenPostDiscovery = { found: [], probed: 0, requests: 0, surfaces: [] };
   if (mode === 'lab' && opts.hiddenParams !== false) {
-    const probeKey = `hiddenparams:${url.origin}${url.pathname}`;
+    const probeKey = `hiddenparams:${url.origin}${normalizePathname(url.pathname)}`;
     const probedPaths = [...siteCache].filter((k) => k.startsWith(`hiddenparams:${url.origin}`)).length;
-    if (!siteCache.has(probeKey) && probedPaths < (opts.maxHiddenParamPaths ?? 5)) {
+    const score = hiddenParamPathScore(rawUrl, {
+      hasParams: getParams.length > 0, forms: htmlInv.forms.length,
+      apiEndpoints: allMined.endpoints.length,
+    });
+    if (!siteCache.has(probeKey) && score > 0 && probedPaths < (opts.maxHiddenParamPaths ?? 10)) {
       siteCache.add(probeKey);
       progress('hidden-params', 95, `hidden parameter discovery on ${url.pathname} (wordlist probe, inert markers)`);
       hiddenDiscovery = await discoverHiddenParams({
@@ -1231,16 +1275,116 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
         title: hiddenDiscovery.found.length
           ? `${hiddenDiscovery.found.length} hidden parameter(s) discovered by wordlist probe`
           : 'Hidden parameter probe: none discovered',
-        evidence: `probed=${hiddenDiscovery.probed} names in ${hiddenDiscovery.requests} requests; found=[${hiddenDiscovery.found.map((f) => `${f.name} (${f.evidence})`).join(', ') || 'none'}]; found parameters are executed in Chromium fixtures like documented ones`,
+        evidence: `path=${normalizePathname(url.pathname)} probed=${hiddenDiscovery.probed} names in ${hiddenDiscovery.requests} requests; found=[${hiddenDiscovery.found.map((f) => `${f.name} (${f.evidence})`).join(', ') || 'none'}]; found parameters are executed in Chromium fixtures like documented ones`,
         reproducibleSteps: ['Probe common parameter names with unique inert marker values; reflection or response-change differential proves the parameter exists.'],
         remediation: 'Remove/ignore undocumented parameters; encode reflected values like documented ones.' });
     }
+    // Hidden POST/JSON parameters on POST form actions + API endpoints
+    // found on this page (capped surfaces per origin, empty-body baseline).
+    const postSurfaces = [];
+    htmlInv.forms.forEach((form) => {
+      if (form.method !== 'post') return;
+      try {
+        const action = new URL(form.action === '(self)' ? rawUrl : form.action, rawUrl);
+        if (action.origin === url.origin) postSurfaces.push({ url: action.href, transport: 'form' });
+      } catch {}
+    });
+    for (const ep of allMined.endpoints) {
+      try {
+        const epUrl = new URL(ep, rawUrl);
+        if (epUrl.origin === url.origin && /\/(?:api|graphql|v\d+)(?:\/|$)/.test(epUrl.pathname)) {
+          postSurfaces.push({ url: epUrl.href, transport: 'json' });
+        }
+      } catch {}
+    }
+    const postFetchFn = (u, { body, contentType }) => fetchWithTimeout(u, {
+      timeout: Math.min(timeout, 5000), method: 'POST', body,
+      headers: { ...headers, 'content-type': contentType },
+    });
+    for (const surface of postSurfaces.slice(0, 3)) {
+      const key = `hiddenpost:${surface.transport}:${surface.url}`;
+      const probedSurfaces = [...siteCache].filter((k) => k.startsWith('hiddenpost:')).length;
+      if (siteCache.has(key) || probedSurfaces >= (opts.maxHiddenPostSurfaces ?? 3)) continue;
+      siteCache.add(key);
+      const emptyBody = surface.transport === 'json' ? '{}' : '';
+      const baselineRes = await postFetchFn(surface.url, {
+        body: emptyBody,
+        contentType: surface.transport === 'json' ? 'application/json' : 'application/x-www-form-urlencoded',
+      }).catch(() => null);
+      if (!baselineRes?.ok) continue;
+      const found = await discoverHiddenParams({
+        url: surface.url,
+        baseline: { status: baselineRes.status, text: baselineRes.text },
+        knownNames: htmlInv.fields.map((f) => f.name),
+        fetchFn: postFetchFn, postFetchFn, transport: surface.transport,
+        maxRequests: opts.maxHiddenPostRequests ?? 24,
+      }).catch(() => null);
+      if (!found) continue;
+      hiddenPostDiscovery.found.push(...found.found);
+      hiddenPostDiscovery.probed += found.probed;
+      hiddenPostDiscovery.requests += found.requests;
+      hiddenPostDiscovery.surfaces.push(`${surface.transport.toUpperCase()} ${new URL(surface.url).pathname}`);
+      add({ status: found.found.length ? 'POTENTIAL' : 'INFO',
+        category: 'HIDDEN PARAM', severity: found.found.length ? 'low' : 'info', cwe: 'CWE-200',
+        title: found.found.length
+          ? `${found.found.length} hidden ${surface.transport.toUpperCase()} parameter(s) discovered`
+          : `Hidden ${surface.transport.toUpperCase()} parameter probe: none discovered`,
+        evidence: `surface=${surface.transport.toUpperCase()} ${new URL(surface.url).pathname} probed=${found.probed} names in ${found.requests} requests; found=[${found.found.map((f) => `${f.name} (${f.evidence})`).join(', ') || 'none'}]`,
+        reproducibleSteps: ['POST inert markers in JSON/form body batches; reflection or response-change differential vs empty-body baseline proves the parameter exists.'],
+        remediation: 'Remove/ignore undocumented parameters; encode reflected values like documented ones.' });
+    }
   }
-  const coverage = { paramsFound: 0, paramsExecuted: 0, params: [], forms: htmlInv.forms.length,
+  // Path-parameter probe: numeric/ID segment values are parameters too.
+  // Vary the segment with an inert marker and check raw reflection.
+  let pathParamsProbed = 0;
+  if (mode === 'lab' && ownPathParams.length) {
+    for (const pp of ownPathParams.slice(0, 3)) {
+      const segments = normalizePathname(url.pathname).split('/').filter(Boolean);
+      const marker = `hemkelpp${pp.index}z`;
+      segments[pp.index] = pp.kind === 'segment' ? marker : `${pp.name}${marker}`;
+      const probeUrl = new URL(rawUrl);
+      probeUrl.pathname = `/${segments.join('/')}`;
+      probeUrl.search = '';
+      const res = await fetchWithTimeout(probeUrl.href, { timeout: Math.min(timeout, 5000), headers }).catch(() => null);
+      pathParamsProbed++;
+      const reflected = Boolean(res?.ok && res.text.includes(marker));
+      add({ status: reflected ? 'POTENTIAL' : 'INFO',
+        category: 'PATH PARAM', severity: reflected ? 'low' : 'info', cwe: 'CWE-200',
+        parameter: `path:${pp.template}`,
+        title: reflected
+          ? `Path parameter ${pp.template} reflects segment value`
+          : `Path parameter identified: ${pp.template}`,
+        evidence: `segment=${pp.segment} value=${pp.value} probe=${probeUrl.pathname} HTTP ${res?.status ?? 0} markerReflected=${reflected}`,
+        reproducibleSteps: [`Replace the ${pp.template} segment value and observe reflection/response change.`],
+        remediation: 'Encode path-segment values on output like query parameters.' });
+    }
+  }
+  // Parameter plan is inventory truth whether or not Chromium runs:
+  // paramsFound must never read 0 on a page that has parameters just
+  // because verification was skipped (that invented the false blocker).
+  const planParams = buildPlanParams({
+    getParams, fragmentParams: urlInfo.fragmentParams,
+    minedParams: allMined.params,
+    hiddenParams: [...hiddenDiscovery.found, ...hiddenPostDiscovery.found],
+    forms: htmlInv.forms, fields: htmlInv.fields,
+    links: discoveredRoutes.map((r) => r.url ?? r.path),
+    endpoints: allMined.endpoints, cap: 16,
+  });
+  const coverage = { path: normalizePathname(url.pathname),
+    paramsFound: planParams.length + ownPathParams.length, paramsExecuted: 0, fixtureRuns: 0,
+    params: [...planParams.map((x) => `${x.source}:${x.name}`),
+      ...ownPathParams.map((x) => `path-param:${x.template}`)],
+    queryParams: getParams.map((x) => x.name),
+    formParams: [...new Set(htmlInv.fields.map((f) => f.name).filter((n) => n && n !== '(unnamed)'))],
+    forms: htmlInv.forms.length,
     apiEndpoints: allMined.endpoints.length, pathFixtures: 0, blockers: [],
-    hiddenParamsFound: hiddenDiscovery.found.length, hiddenParamsExecuted: 0,
-    hiddenParams: hiddenDiscovery.found.map((f) => f.name),
-    hiddenProbed: hiddenDiscovery.probed };
+    hiddenParamsFound: hiddenDiscovery.found.length + hiddenPostDiscovery.found.length,
+    hiddenParamsExecuted: 0,
+    hiddenParams: [...hiddenDiscovery.found, ...hiddenPostDiscovery.found].map((f) => f.name),
+    hiddenPostParams: hiddenPostDiscovery.found.map((f) => f.name),
+    hiddenProbed: hiddenDiscovery.probed + hiddenPostDiscovery.probed,
+    pathParams: ownPathParams, pathParamsProbed,
+    discoveredPaths: discoveredRoutes.map((r) => r.path) };
   let verification = null;
   if (verify || browser) {
     if (mode !== 'lab') {
@@ -1253,15 +1397,6 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
       });
     } else {
       progress('browser-verify', 96, 'Playwright Chromium verification (detection candidates -> CONFIRMED/POTENTIAL/FALSE POSITIVE)');
-      const planParams = buildPlanParams({
-        getParams, fragmentParams: urlInfo.fragmentParams,
-        minedParams: allMined.params, hiddenParams: hiddenDiscovery.found,
-        forms: htmlInv.forms, fields: htmlInv.fields,
-        links: [...html.matchAll(/href=["']([^"']+)["']/g)].map((m) => m[1]),
-        endpoints: allMined.endpoints, cap: 16,
-      });
-      coverage.paramsFound = planParams.length;
-      coverage.params = planParams.map((x) => `${x.source}:${x.name}`);
       const runPathFixtures = !siteCache.has(`pathfix:${url.origin}`);
       if (runPathFixtures) siteCache.add(`pathfix:${url.origin}`);
       // Adaptive tag/event survival probe (once per origin, capped): which
@@ -1341,8 +1476,14 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     }
   }
 
-  coverage.paramsExecuted = verification?.available
-    ? new Set(verification.records.map((r) => r.parameter).filter((x) => /^(query|fragment):/.test(x ?? ''))).size : 0;
+  // Executed = unique planned parameters with a Chromium record (never
+  // more than found); raw fixture volume is reported separately.
+  const plannedLabels = new Set(planParams.map((x) => `${x.source === 'fragment' ? 'fragment' : 'query'}:${x.name}`));
+  const executedLabels = verification?.available
+    ? new Set(verification.records.map((r) => r.parameter).filter((x) => plannedLabels.has(x))) : new Set();
+  coverage.paramsExecuted = executedLabels.size + pathParamsProbed;
+  coverage.fixtureRuns = verification?.available
+    ? verification.records.filter((r) => /^(query|fragment):/.test(r.parameter ?? '')).length : 0;
   coverage.pathFixtures = verification?.records?.find((r) => r.category === 'PATH XSS')?.detail?.variantsExecuted ?? 0;
   coverage.hiddenParamsExecuted = verification?.available
     ? coverage.hiddenParams.filter((n) => verification.records.some((r) => r.parameter === `query:${n}`)).length : 0;
@@ -1356,12 +1497,16 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     remediation: 'No action; coverage is limited to the unauthenticated surface without a session.' });
   add({ status: 'INFO', category: 'COVERAGE', severity: 'info', cwe: 'CWE-200',
     title: 'Scan coverage for this target',
-    evidence: `params found=${coverage.paramsFound} [${coverage.params.join(', ') || 'none'}] executed=${coverage.paramsExecuted}; hiddenParams found=${coverage.hiddenParamsFound} [${coverage.hiddenParams.join(', ') || 'none'}] executed=${coverage.hiddenParamsExecuted} probed=${coverage.hiddenProbed}; forms=${coverage.forms}; apiEndpoints=${coverage.apiEndpoints}; pathFixtures=${coverage.pathFixtures}; blockers=[${coverage.blockers.join('; ') || 'none'}]`,
+    evidence: `path=${coverage.path} params found=${coverage.paramsFound} [${coverage.params.join(', ') || 'none'}] executed=${coverage.paramsExecuted} fixture-runs=${coverage.fixtureRuns}; paths discovered=[${coverage.discoveredPaths.slice(0, 30).join(', ') || 'none'}]; hiddenParams found=${coverage.hiddenParamsFound} [${coverage.hiddenParams.join(', ') || 'none'}] executed=${coverage.hiddenParamsExecuted} probed=${coverage.hiddenProbed}; forms=${coverage.forms}; apiEndpoints=${coverage.apiEndpoints}; pathFixtures=${coverage.pathFixtures}; blockers=[${coverage.blockers.join('; ') || 'none'}]`,
     reproducibleSteps: ['Compare discovered parameters against Chromium-executed fixtures in the report.'],
     remediation: 'No action; blockers explain zero-CONFIRMED results on hardened/authenticated sites.' });
   const rawLinks = [
     ...[...html.matchAll(/href=["']([^"'#]+)["']/g)].map((m) => m[1]),
     ...[...html.matchAll(/<(?:iframe|frame)[^>]+src=["']([^"']+)["']/g)].map((m) => m[1]),
+    // Every identified route is a crawl candidate: JS-string paths and
+    // POST form actions included, not only anchor hrefs.
+    ...discoveredRoutes.map((r) => r.url ?? r.path),
+    ...htmlInv.forms.map((form) => (form.action === '(self)' ? rawUrl : form.action)),
   ];
   // GET forms become crawl targets with a test value per field
   htmlInv.forms.forEach((form, formIdx) => {
@@ -1387,7 +1532,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   };
   progress('done', 100, `done ${rawUrl}: ${summary.total} findings`);
   return {
-    url: rawUrl, mode, local, authorized: Boolean(authorized), inventory, links, mined: allMined, coverage,
+    url: rawUrl, mode, local, authorized: Boolean(authorized), inventory, links, routes: discoveredRoutes, mined: allMined, coverage,
     engines: injection.engines, findings: deduped, summary,
     verification: verification ? {
       available: verification.available, engine: verification.engine ?? null,
@@ -1494,12 +1639,13 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
   const subdomainUrls = [];
   let subdomainFound = [];
   let subdomainQueuedHosts = [];
+  let waybackPaths = [];
   const first = urls[0];
   if (first && !isLocalTarget(first) && opts.subdomains !== false) {
     const domain = new URL(first).hostname.replace(/^www\./, '');
     const reconFetch = opts.reconFetch ?? opts.fetchImpl ?? fetch;
     const maxSubdomains = Math.max(0, opts.maxSubdomains ?? 10);
-    const [ctResult, waybackResult, externalResults] = await Promise.all([
+    const [ctResult, waybackResult, externalResults, passiveResults] = await Promise.all([
       subdomainsFromCt(domain, reconFetch).then(
         (value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason })),
       waybackUrls(domain, reconFetch).then(
@@ -1509,11 +1655,18 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
           timeoutMs: opts.externalTimeoutMs ?? 45000,
           env: opts.externalEnv ?? process.env,
         }).catch(() => []),
+      // Built-in free passive APIs (no key, no install): the scan must
+      // not depend on subfinder/Sublist3r/SubDomz being on PATH.
+      opts.passiveSubdomains === false ? Promise.resolve([])
+        : passiveSubdomainSources(domain, reconFetch, { timeout: opts.passiveTimeoutMs ?? 6000 })
+          .catch(() => []),
     ]);
     const ctSubs = ctResult.status === 'fulfilled' ? ctResult.value : [];
     const archived = waybackResult.status === 'fulfilled' ? waybackResult.value : [];
     const waybackSubs = subdomainsFromUrls(archived, domain);
-    let subs = mergeSubdomains([ctSubs, waybackSubs, ...externalResults.map((r) => r.subs)], domain);
+    let subs = mergeSubdomains([ctSubs, waybackSubs,
+      ...passiveResults.map((r) => r.subs),
+      ...externalResults.map((r) => r.subs)], domain);
     const canQueue = Boolean(opts.authorized) && !opts.passive;
     // Wordlist+DNS fallback: CT/Wayback failing and no external tools on
     // PATH used to mean zero subdomains scanned. Resolve curated labels
@@ -1529,8 +1682,17 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
         cap: opts.wordlistCap ?? 60,
         timeoutMs: opts.dnsTimeoutMs ?? 3000,
         exclude: subs,
+        // Wildcard DNS: HTTP-differential vs random-label baseline
+        // instead of skipping every label.
+        httpProbe: opts.wildcardHttpProbe ?? (async (host) => {
+          const r = await fetchWithTimeout(`https://${host}/`, { timeout: 4000 });
+          return r.ok ? { status: r.status, text: r.text } : { status: 0, text: '' };
+        }),
+        wildcardHttpCap: opts.wildcardHttpCap ?? 20,
       }).catch((e) => ({ subs: [], checked: 0, wildcard: false, error: e }));
-      wordlistNote = wl.wildcard ? 'wordlist=wildcard-dns (labels skipped)'
+      wordlistNote = wl.wildcard
+        ? (wl.checked ? `wordlist=wildcard-dns differential=${wl.subs.length} distinct/${wl.checked} probed`
+          : 'wordlist=wildcard-dns (labels skipped)')
         : `wordlist=${wl.subs.length} resolved/${wl.checked} checked`;
       if (wl.subs.length) subs = mergeSubdomains([subs, wl.subs], domain);
     }
@@ -1540,10 +1702,15 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
     for (const sub of queued) subdomainUrls.push(`https://${sub}/`);
     const externalNote = externalResults.map((r) =>
       `${r.name}=${r.status === 'ok' ? r.subs.length : r.status}`).join(', ');
+    const passiveNote = passiveResults.map((r) =>
+      `${r.name}=${r.status === 'ok' ? r.subs.length : `failed (${r.error})`}`).join(', ');
+    const suffixNote = publicSuffixNote(domain);
     const sourceNote = `sources: CT=${ctResult.status === 'fulfilled' ? ctSubs.length : `failed (${String(ctResult.reason?.message ?? ctResult.reason).slice(0, 80)})`}`
       + `, Wayback=${waybackResult.status === 'fulfilled' ? waybackSubs.length : `failed (${String(waybackResult.reason?.message ?? waybackResult.reason).slice(0, 80)})`}`
+      + (passiveNote ? `, ${passiveNote}` : ', passive-apis=off')
       + (externalNote ? `, ${externalNote}` : ', external=off')
       + `, ${wordlistNote}`
+      + (suffixNote ? `; ${suffixNote}` : '')
       + (opts.verbose && externalResults.some((r) => r.status === 'not-found')
         ? `; install missing: ${externalResults.filter((r) => r.status === 'not-found').map((r) => `${r.name} (${r.install})`).join(' | ')}` : '');
     if (!subs.length) {
@@ -1561,6 +1728,7 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
         reproducibleSteps: ['Query crt.sh CT logs and Wayback CDX (matchType=domain) for the domain.'],
         remediation: 'Review forgotten/staging subdomains; remove dangling DNS.' });
     }
+    waybackPaths = extractPathsFromUrls(archived, first).map((r) => r.path);
     const apiPaths = apiPathsFromUrls(archived);
     if (apiPaths.length) reconFindings.push({ url: first, status: 'INFO', category: 'WAYBACK API RECON', severity: 'info', cwe: 'CWE-200',
       title: 'API paths from Wayback archive', evidence: apiPaths.slice(0, 15).join(', '),
@@ -1611,6 +1779,59 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
   for (const u of subdomainUrls) enqueue(u, 0, -1);
   for (const u of urls) enqueue(u, 0, null, true); // explicit target: xml parses for links, deep scan skipped in scanTarget
   for (const u of discoveredUrls) enqueue(u, 1);
+  // Route discovery probing (lab/authorized only; passive never probes):
+  // common-path wordlist + numeric sibling expansion (/level1 ->
+  // /level2../level10, /code/0 -> /code/1../code/9) + Wayback paths.
+  // A candidate queues only when its response differs from the origin's
+  // random-path 404/soft-404 baseline. Total probes capped.
+  const routeProbed = new Set();
+  const routeBaselines = new Map();
+  const identifiedPaths = new Set();
+  let routeProbeBudget = opts.maxRouteProbes ?? 120;
+  const canProbeRoutes = crawl && anyLab && !opts.passive && opts.routeDiscovery !== false;
+  const probeRoutes = async (candidatePaths, origin, depth = 1, limit = routeProbeBudget) => {
+    if (!canProbeRoutes || routeProbeBudget <= 0) return;
+    const fresh = [...new Set(candidatePaths.map((x) => normalizePathname(x)))]
+      .filter((path) => {
+        const u = `${origin}${path}`;
+        let key; try { key = normalize(u); } catch { return false; }
+        return !routeProbed.has(`${origin}${path}`) && !enqueued.has(key) && !visited.has(key)
+          && isScannableUrl(u) && !hasUrlPlaceholder(u);
+      })
+      .sort((a, b) => routeScore(b) - routeScore(a) || a.localeCompare(b))
+      .slice(0, Math.min(limit, routeProbeBudget));
+    if (!fresh.length) return;
+    if (!routeBaselines.has(origin)) {
+      const randomPath = `/xssjs-route-baseline-${Math.random().toString(36).slice(2, 10)}`;
+      const base = await fetchWithTimeout(`${origin}${randomPath}`,
+        { timeout: Math.min(opts.timeout ?? 10000, 5000), headers: opts.headers ?? {} }).catch(() => null);
+      routeBaselines.set(origin, base?.ok ? { status: base.status, text: base.text } : { status: 404, text: '' });
+    }
+    const baseline = routeBaselines.get(origin);
+    routeProbeBudget -= fresh.length;
+    for (const path of fresh) routeProbed.add(`${origin}${path}`);
+    await pool(fresh, opts.concurrency ?? 3, async (path) => {
+      const u = `${origin}${path}`;
+      const res = await fetchWithTimeout(u,
+        { timeout: Math.min(opts.timeout ?? 10000, 5000), headers: opts.headers ?? {} }).catch(() => null);
+      if (!res?.ok) return;
+      if (httpResponseDiffers(baseline, { status: res.status, text: res.text })) {
+        identifiedPaths.add(path);
+        enqueue(u, depth, routeScore(path) >= 4 ? 0 : 1);
+      }
+    });
+  };
+  if (canProbeRoutes && first) {
+    try {
+      const origin = new URL(first).origin;
+      const siblings = urls.flatMap((u) => {
+        try { return expandSiblingRoutes(new URL(u).pathname); } catch { return []; }
+      });
+      // Reserve budget for sibling expansion of routes found in crawl.
+      await probeRoutes([...siblings, ...waybackPaths, ...COMMON_PATHS], origin, 1,
+        Math.max(0, routeProbeBudget - 30));
+    } catch {}
+  }
   // Duplicate-shell / non-HTML results do not consume the deep-scan budget,
   // but total processed pages stay capped so SPA route floods terminate.
   let deepScanned = 0;
@@ -1636,7 +1857,8 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
       // Crawl only in lab/authorized mode: passive public stays single-GET.
       if (crawl) {
         for (const [i, r] of batchResults.entries()) {
-          if (r.inventory?.duplicateOf) continue; // shell routes queue nothing new
+          // Duplicate-shell routes still contribute their links/routes;
+          // enqueue dedupe prevents re-scanning the same URL.
           if (r.mode !== 'lab' || batch[i].depth >= crawlDepth) continue;
           for (const ws of r.mined?.websockets ?? []) {
             try {
@@ -1654,6 +1876,21 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
             } catch {}
           }
           for (const link of r.links ?? []) enqueue(link, batch[i].depth + 1);
+        }
+        // Numeric sibling expansion from every route seen this batch:
+        // /level1 found in crawl -> probe /level2../level10, etc.
+        const siblingCandidates = [];
+        let siblingOrigin = null;
+        for (const r of batchResults) {
+          if (r.mode !== 'lab') continue;
+          try {
+            siblingOrigin = new URL(r.url).origin;
+            siblingCandidates.push(...expandSiblingRoutes(new URL(r.url).pathname));
+            for (const route of r.routes ?? []) siblingCandidates.push(...expandSiblingRoutes(route.path));
+          } catch {}
+        }
+        if (siblingOrigin && siblingCandidates.length) {
+          await probeRoutes(siblingCandidates, siblingOrigin, 1);
         }
       }
     }
@@ -1674,7 +1911,59 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
     if (collector) await collector.close().catch(() => {});
   }
   for (const f of reconFindings) emitOnce(f);
-  const findings = dedupeFindings([...reconFindings, ...results.flatMap((r) => r.findings)]);
+  // Per-path parameter inventory: every identified path with its query/
+  // form/hidden/path parameters, so coverage can be verified at a glance
+  // (level1..N, /code/{id}, /feedback/level, ...).
+  const pathInventory = new Map();
+  for (const r of results) {
+    let pathname;
+    try { pathname = normalizePathname(new URL(r.url).pathname); } catch { continue; }
+    const cov = r.coverage ?? {};
+    const entry = pathInventory.get(pathname) ?? {
+      path: pathname, scanned: false, query: new Set(), form: new Set(),
+      hidden: new Set(), pathParams: new Set(),
+    };
+    if (!r.inventory?.duplicateOf && !r.inventory?.skipped && !r.error) entry.scanned = true;
+    for (const n of cov.queryParams ?? []) entry.query.add(n);
+    for (const n of cov.formParams ?? []) entry.form.add(n);
+    for (const n of cov.hiddenParams ?? []) entry.hidden.add(n);
+    for (const pp of cov.pathParams ?? pathParamsOf(pathname)) entry.pathParams.add(pp.template);
+    pathInventory.set(pathname, entry);
+    for (const route of r.routes ?? []) {
+      if (!pathInventory.has(route.path)) {
+        pathInventory.set(route.path, {
+          path: route.path, scanned: false, query: new Set(route.query ?? []),
+          form: new Set(), hidden: new Set(),
+          pathParams: new Set((route.pathParams ?? []).map((x) => x.template)),
+        });
+      }
+    }
+  }
+  for (const path of identifiedPaths) {
+    if (!pathInventory.has(path)) {
+      pathInventory.set(path, { path, scanned: false, query: new Set(), form: new Set(),
+        hidden: new Set(), pathParams: new Set(pathParamsOf(path).map((x) => x.template)) });
+    }
+  }
+  const inventoryList = [...pathInventory.values()]
+    .sort((a, b) => routeScore(b.path) - routeScore(a.path) || a.path.localeCompare(b.path));
+  const pathInventoryFinding = {
+    url: first ?? urls[0], status: 'INFO', category: 'PATH INVENTORY', severity: 'info', cwe: 'CWE-200',
+    title: `${inventoryList.length} path(s) identified, ${inventoryList.filter((e) => e.scanned).length} scanned`,
+    evidence: inventoryList.slice(0, 60).map((e) => {
+      const params = [
+        ...[...e.query].map((n) => `query:${n}`),
+        ...[...e.form].map((n) => `form:${n}`),
+        ...[...e.hidden].map((n) => `hidden:${n}`),
+        ...[...e.pathParams].map((n) => `path:${n}`),
+      ];
+      return `${e.path}${e.scanned ? '' : ' (identified, not scanned)'} [${params.join(', ') || 'no params'}]`;
+    }).join('; ') || 'none',
+    reproducibleSteps: ['Route discovery: HTML/JS/sitemap/robots/Wayback extraction, common-path + numeric sibling probing vs soft-404 baseline.'],
+    remediation: 'No action; inventory proves which paths and parameters were covered.',
+  };
+  emitOnce(pathInventoryFinding);
+  const findings = dedupeFindings([...reconFindings, pathInventoryFinding, ...results.flatMap((r) => r.findings)]);
   return {
     tool: 'xss.js Web Injection Research Toolkit', generatedAt: new Date().toISOString(),
     targets: results, findings,
@@ -1682,6 +1971,14 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
       coverage: {
         paramsFound: results.reduce((n, r) => n + (r.coverage?.paramsFound ?? 0), 0),
         paramsExecuted: results.reduce((n, r) => n + (r.coverage?.paramsExecuted ?? 0), 0),
+        fixtureRuns: results.reduce((n, r) => n + (r.coverage?.fixtureRuns ?? 0), 0),
+        pathsDiscovered: inventoryList.length,
+        pathsScanned: inventoryList.filter((e) => e.scanned).length,
+        pathInventory: inventoryList.map((e) => ({
+          path: e.path, scanned: e.scanned,
+          query: [...e.query], form: [...e.form], hidden: [...e.hidden],
+          pathParams: [...e.pathParams],
+        })),
         forms: results.reduce((n, r) => n + (r.coverage?.forms ?? 0), 0),
         apiEndpoints: results.reduce((n, r) => n + (r.coverage?.apiEndpoints ?? 0), 0),
         pathFixtures: results.reduce((n, r) => n + (r.coverage?.pathFixtures ?? 0), 0),
@@ -1691,7 +1988,12 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
         subdomainsQueued: subdomainUrls.length,
         subdomainHosts: subdomainQueuedHosts,
         subdomainsScanned: results.filter((r) => subdomainUrls.includes(r.url)).length,
-        blockers: [...new Set(results.flatMap((r) => r.coverage?.blockers ?? []))],
+        // "no parameters" is a scan-level verdict only: one bare page
+        // must not brand the whole scan when other paths have surface.
+        blockers: [...new Set(results.flatMap((r) => r.coverage?.blockers ?? []))]
+          .filter((b) => b !== 'no parameters or forms discovered'
+            || (results.reduce((n, r) => n + (r.coverage?.paramsFound ?? 0), 0)
+              + results.reduce((n, r) => n + (r.coverage?.forms ?? 0), 0)) === 0),
       },
       targets: results.length,
       VULN: findings.filter((f) => f.status === 'VULN').length,

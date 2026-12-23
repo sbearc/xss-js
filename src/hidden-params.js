@@ -65,9 +65,28 @@ async function pool(items, concurrency, fn) {
  * @param {(url:string)=>Promise<{ok:boolean,status:number,text:string}>} o.fetchFn
  * @param {number} o.maxRequests hard request budget (default 48)
  */
+const SURFACE_PATH = /(?:level|frame|code|feedback|hint|file|record|search|api|graphql|admin|profile|settings|upload|view|edit|user|account|dashboard|login|auth|page|item|post|comment|message|order|product|report|preview|debug|play|game|challenge)/i;
+/** Which crawl paths deserve the hidden-param probe budget first: query
+ *  params, forms, API endpoints and surface-y path words. Plain static
+ *  paths score 0 and are skipped so the cap survives until a real
+ *  surface path (level/frame/api/...) is crawled. Root always probes. */
+export function hiddenParamPathScore(url, { hasParams = false, forms = 0, apiEndpoints = 0 } = {}) {
+  let pathname = '/';
+  try { pathname = new URL(url).pathname; } catch {}
+  let score = 0;
+  if (pathname === '/') score += 2;
+  if (hasParams) score += 3;
+  if (forms) score += 2;
+  if (apiEndpoints) score += 2;
+  if (SURFACE_PATH.test(pathname)) score += 2;
+  if (/\/\d+(?:\/|$)/.test(pathname) || /[a-z]\d+(?:\/|$)/i.test(pathname)) score += 1;
+  return score;
+}
+
 export async function discoverHiddenParams({
   url, baseline, knownNames = [], fetchFn, words = HIDDEN_PARAM_WORDS,
   batchSize = 8, concurrency = 4, maxRequests = 48,
+  transport = 'query', postFetchFn = null,
 } = {}) {
   const known = new Set(knownNames.map((n) => String(n).toLowerCase()));
   const candidates = [...new Set(words)].filter((w) => !known.has(w.toLowerCase()));
@@ -77,10 +96,20 @@ export async function discoverHiddenParams({
   const probe = async (names, saltSuffix = '') => {
     if (requests >= maxRequests) return null;
     requests++;
-    const u = new URL(url);
     const markers = names.map((n) => markerFor(n, salt + saltSuffix));
-    names.forEach((n, i) => u.searchParams.set(n, markers[i]));
-    const res = await fetchFn(u.href).catch(() => null);
+    let res = null;
+    if (transport === 'json' || transport === 'form') {
+      // Hidden POST/JSON parameters: markers ride in the body, baseline
+      // is the caller's empty-body response for the same endpoint.
+      const fields = Object.fromEntries(names.map((n, i) => [n, markers[i]]));
+      const body = transport === 'json' ? JSON.stringify(fields) : new URLSearchParams(fields).toString();
+      const contentType = transport === 'json' ? 'application/json' : 'application/x-www-form-urlencoded';
+      res = await (postFetchFn ?? fetchFn)(url, { method: 'POST', body, contentType }).catch(() => null);
+    } else {
+      const u = new URL(url);
+      names.forEach((n, i) => u.searchParams.set(n, markers[i]));
+      res = await fetchFn(u.href).catch(() => null);
+    }
     return res ? { res, markers } : null;
   };
   const checkBatch = async (names) => {
@@ -90,7 +119,7 @@ export async function discoverHiddenParams({
     let anyReflected = false;
     names.forEach((n, i) => {
       if (res.text.includes(markers[i])) {
-        found.set(n, { name: n, evidence: 'marker reflected' });
+        found.set(n, { name: n, transport, evidence: transport === 'query' ? 'marker reflected' : `${transport.toUpperCase()} marker reflected` });
         anyReflected = true;
       }
     });
@@ -109,7 +138,7 @@ export async function discoverHiddenParams({
       const again = await probe(names, 'b');
       if (again && (again.res.text.includes(again.markers[0])
         || responseDiffers(baseline, again.res, again.markers))) {
-        found.set(names[0], { name: names[0], evidence: 'response-change differential (2/2)' });
+        found.set(names[0], { name: names[0], transport, evidence: `${transport === 'query' ? '' : `${transport.toUpperCase()} `}response-change differential (2/2)` });
       }
       return;
     }

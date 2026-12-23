@@ -1,4 +1,4 @@
-/** recon.js — passive subdomain (CT logs + Wayback) + tech fingerprint. */
+/** recon.js — passive subdomain (CT + Wayback + free passive APIs) + tech fingerprint. */
 const cleanHost = (h) => String(h ?? '').trim().replace(/^\*\./, '').replace(/\.$/, '').toLowerCase();
 export function parseCtEntries(entries, domain) {
   const d = cleanHost(domain);
@@ -12,16 +12,26 @@ export function parseCtEntries(entries, domain) {
   return [...subs].sort();
 }
 export async function subdomainsFromCt(domain, fetchImpl = fetch, { timeout = 10000, retries = 1 } = {}) {
-  let lastErr;
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    try {
-      const res = await fetchImpl(`https://crt.sh/?q=%25.${encodeURIComponent(domain)}&output=json`,
-        { signal: AbortSignal.timeout(timeout) });
-      if (!res.ok) throw new Error(`crt.sh HTTP ${res.status}`);
-      return parseCtEntries(await res.json(), domain);
-    } catch (e) { lastErr = e; }
+  // Wildcard query first; crt.sh answers 404 for some domains with no
+  // wildcard certs, so fall back to the identity query before giving up
+  // (its name_value lists can still carry sibling subdomains).
+  const queries = [`%25.${domain}`, domain];
+  const errors = [];
+  for (const [qi, q] of queries.entries()) {
+    const attempts = qi === 0 ? retries + 1 : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      try {
+        const res = await fetchImpl(`https://crt.sh/?q=${encodeURIComponent(q)}&output=json`,
+          { signal: AbortSignal.timeout(timeout) });
+        if (!res.ok) throw new Error(`crt.sh HTTP ${res.status}${qi ? ' (identity)' : ''}`);
+        return parseCtEntries(await res.json(), domain);
+      } catch (e) {
+        errors.push(e.message);
+        if (/HTTP 404/.test(e.message)) break; // retrying a 404 is waste; identity next
+      }
+    }
   }
-  throw lastErr;
+  throw new Error(errors.join('; '));
 }
 /** Extract proper subdomain hosts from archived/any URLs for a domain. */
 export function subdomainsFromUrls(urls, domain) {
@@ -125,15 +135,37 @@ async function dnsPool(items, concurrency, fn) {
   }));
   return results;
 }
+function httpSignature(res) {
+  const text = String(res?.text ?? '');
+  const title = (text.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] ?? '').trim().toLowerCase();
+  let hash = 5381;
+  const normalized = text.replace(/\s+/g, ' ').slice(0, 20000);
+  for (let i = 0; i < normalized.length; i++) hash = ((hash << 5) + hash + normalized.charCodeAt(i)) >>> 0;
+  return { status: res?.status ?? 0, title, length: text.length, hash };
+}
+export function httpResponseDiffers(baseline, candidate) {
+  if (!candidate || !candidate.status) return false;
+  if (!baseline || !baseline.status) return candidate.status < 400;
+  const a = httpSignature(baseline);
+  const b = httpSignature(candidate);
+  if (a.status !== b.status) return true;
+  if (a.title && b.title && a.title !== b.title) return true;
+  const lenDiff = Math.abs(a.length - b.length);
+  return a.hash !== b.hash && lenDiff > Math.max(200, a.length * 0.1);
+}
+
 /**
  * Resolve wordlist labels via DNS (A/AAAA/CNAME through lookup). Wildcard
- * DNS is detected first with a random label: if that resolves, every label
- * would "exist" and wordlist results are meaningless, so none are returned.
+ * DNS is detected first with a random label: if that resolves, DNS alone
+ * proves nothing, so candidate labels are HTTP-probed (capped) and only
+ * those whose response differs significantly from the random-label
+ * wildcard baseline (status/title/body) are trusted. Without an
+ * httpProbe, wildcard means no labels are returned.
  * @returns {{subs:string[], checked:number, wildcard:boolean}}
  */
 export async function resolveWordlistSubdomains(domain, {
   resolver = null, words = COMMON_SUBS, cap = 60, concurrency = 10,
-  timeoutMs = 3000, exclude = [],
+  timeoutMs = 3000, exclude = [], httpProbe = null, wildcardHttpCap = 20,
 } = {}) {
   const d = cleanHost(domain);
   const resolve = resolver ?? (async (host) => {
@@ -150,14 +182,23 @@ export async function resolveWordlistSubdomains(domain, {
       return Array.isArray(out) ? out.length > 0 : Boolean(out);
     } catch { return false; } finally { clearTimeout(timer); }
   };
-  const wildcardLabel = `xssjs-wildcard-${Math.random().toString(36).slice(2, 10)}`;
-  if (await tryResolve(`${wildcardLabel}.${d}`)) {
-    return { subs: [], checked: 0, wildcard: true };
-  }
   const excluded = new Set(exclude.map((h) => cleanHost(h)));
   const labels = [...new Set(words.map((w) => cleanHost(w)))]
     .filter((w) => w && !excluded.has(`${w}.${d}`))
     .slice(0, cap);
+  const wildcardLabel = `xssjs-wildcard-${Math.random().toString(36).slice(2, 10)}`;
+  if (await tryResolve(`${wildcardLabel}.${d}`)) {
+    if (!httpProbe) return { subs: [], checked: 0, wildcard: true };
+    const baseline = await Promise.resolve()
+      .then(() => httpProbe(`${wildcardLabel}.${d}`)).catch(() => null);
+    const candidates = labels.slice(0, wildcardHttpCap);
+    const hits = await dnsPool(candidates, concurrency, async (label) => {
+      const host = `${label}.${d}`;
+      const res = await Promise.resolve().then(() => httpProbe(host)).catch(() => null);
+      return httpResponseDiffers(baseline, res) ? host : null;
+    });
+    return { subs: prioritizeSubdomains(hits.filter(Boolean)), checked: candidates.length, wildcard: true };
+  }
   const hits = await dnsPool(labels, concurrency, async (label) => {
     const host = `${label}.${d}`;
     return (await tryResolve(host)) ? host : null;
@@ -166,4 +207,105 @@ export async function resolveWordlistSubdomains(domain, {
 }
 export async function subdomainsFromWordlist(domain, opts = {}) {
   return (await resolveWordlistSubdomains(domain, opts)).subs;
+}
+
+/** Hosts under a public suffix (appspot.com, github.io, ...) are tenant
+ *  names, not registrable domains: subdomains below them practically do
+ *  not exist, and recon must say so instead of looking like it failed. */
+export const PUBLIC_SUFFIX_HOSTS = [
+  'appspot.com', 'github.io', 'gitlab.io', 'netlify.app', 'vercel.app',
+  'herokuapp.com', 'azurewebsites.net', 's3.amazonaws.com', 'blogspot.com',
+  'wordpress.com', 'firebaseapp.com', 'web.app', 'pages.dev', 'workers.dev',
+  'r2.dev', 'ngrok.io', 'trycloudflare.com',
+];
+export function publicSuffixOf(domain) {
+  const d = cleanHost(domain);
+  return PUBLIC_SUFFIX_HOSTS.find((s) => d === s || d.endsWith(`.${s}`)) ?? null;
+}
+export function publicSuffixNote(domain) {
+  const suffix = publicSuffixOf(domain);
+  if (!suffix || cleanHost(domain) === suffix) return null;
+  return `note=public-suffix-host (${cleanHost(domain)} is a tenant under ${suffix}; subdomains below it practically do not exist)`;
+}
+
+/** Free passive subdomain APIs, no key, no install. Each parser is
+ *  defensive: unexpected shapes yield [] and HTTP errors throw, so the
+ *  caller records per-source status without losing other sources. */
+async function fetchText(fetchImpl, url, timeout) {
+  const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeout) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
+}
+async function fetchJson(fetchImpl, url, timeout) {
+  const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeout) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+const hostsOnly = (names, domain) => mergeSubdomains([names], domain);
+
+export async function subdomainsFromCertSpotter(domain, fetchImpl = fetch, { timeout = 6000 } = {}) {
+  const data = await fetchJson(fetchImpl,
+    `https://api.certspotter.com/v1/issuances?domain=${encodeURIComponent(domain)}&include_subdomains=true&expand=dns_names`, timeout);
+  const names = (Array.isArray(data) ? data : []).flatMap((e) => e?.dns_names ?? []);
+  return hostsOnly(names, domain);
+}
+export async function subdomainsFromHackerTarget(domain, fetchImpl = fetch, { timeout = 6000 } = {}) {
+  const text = await fetchText(fetchImpl,
+    `https://api.hackertarget.com/hostsearch/?q=${encodeURIComponent(domain)}`, timeout);
+  const names = text.split('\n').map((l) => l.split(',')[0].trim()).filter(Boolean);
+  const hosts = hostsOnly(names, domain);
+  if (!hosts.length && /error|exceeded|invalid/i.test(text)) {
+    throw new Error(text.trim().slice(0, 80));
+  }
+  return hosts;
+}
+export async function subdomainsFromRapidDns(domain, fetchImpl = fetch, { timeout = 6000 } = {}) {
+  const text = await fetchText(fetchImpl,
+    `https://rapiddns.io/subdomain/${encodeURIComponent(domain)}?full=1`, timeout);
+  const escaped = cleanHost(domain).replace(/\./g, '\\.');
+  const names = [...text.matchAll(new RegExp(`[a-z0-9_-]+(?:\\.[a-z0-9_-]+)*\\.${escaped}`, 'gi'))].map((m) => m[0]);
+  return hostsOnly(names, domain);
+}
+export async function subdomainsFromOtx(domain, fetchImpl = fetch, { timeout = 6000 } = {}) {
+  const data = await fetchJson(fetchImpl,
+    `https://otx.alienvault.com/api/v1/indicators/domain/${encodeURIComponent(domain)}/passive_dns`, timeout);
+  const names = (data?.passive_dns ?? []).map((e) => e?.hostname).filter(Boolean);
+  return hostsOnly(names, domain);
+}
+export async function subdomainsFromUrlscan(domain, fetchImpl = fetch, { timeout = 6000 } = {}) {
+  const data = await fetchJson(fetchImpl,
+    `https://urlscan.io/api/v1/search/?q=${encodeURIComponent(`domain:${domain}`)}&size=100`, timeout);
+  const names = (data?.results ?? []).flatMap((r) => [r?.page?.domain, r?.task?.domain]).filter(Boolean);
+  return hostsOnly(names, domain);
+}
+export async function subdomainsFromCommonCrawl(domain, fetchImpl = fetch, { timeout = 6000 } = {}) {
+  const collections = await fetchJson(fetchImpl, 'https://index.commoncrawl.org/collinfo.json', timeout);
+  const indexId = Array.isArray(collections) ? collections[0]?.id : null;
+  if (!indexId) throw new Error('commoncrawl: no index');
+  const text = await fetchText(fetchImpl,
+    `https://index.commoncrawl.org/${encodeURIComponent(indexId)}-index?url=${encodeURIComponent(`*.${domain}`)}&output=json&limit=200`, timeout);
+  const urls = text.split('\n').filter(Boolean).map((line) => {
+    try { return JSON.parse(line)?.url; } catch { return null; }
+  }).filter(Boolean);
+  return subdomainsFromUrls(urls, domain);
+}
+
+export const PASSIVE_SUBDOMAIN_SOURCES = [
+  ['certspotter', subdomainsFromCertSpotter],
+  ['hackertarget', subdomainsFromHackerTarget],
+  ['rapiddns', subdomainsFromRapidDns],
+  ['otx', subdomainsFromOtx],
+  ['urlscan', subdomainsFromUrlscan],
+  ['commoncrawl', subdomainsFromCommonCrawl],
+];
+/** Run all passive APIs in parallel; never throws.
+ *  @returns {{name:string, status:'ok'|'failed', subs:string[], error?:string}[]} */
+export async function passiveSubdomainSources(domain, fetchImpl = fetch, { timeout = 6000 } = {}) {
+  return Promise.all(PASSIVE_SUBDOMAIN_SOURCES.map(async ([name, fn]) => {
+    try {
+      return { name, status: 'ok', subs: await fn(domain, fetchImpl, { timeout }) };
+    } catch (e) {
+      return { name, status: 'failed', subs: [], error: String(e?.message ?? e).slice(0, 80) };
+    }
+  }));
 }
