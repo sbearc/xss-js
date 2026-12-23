@@ -43,6 +43,8 @@ export const TAXONOMY = {
   'XML INJECTION': { cwe: 'CWE-91', confirmedSeverity: 'medium', proof: 'parser-behavior', note: 'XXE/entity behavior depends on parser config; presence of XML is not a finding.' },
   'JSON INJECTION': { cwe: 'CWE-74', confirmedSeverity: 'medium', proof: 'structure-control', note: 'Input controls JSON structure/keys consumed downstream.' },
   'CRLF INJECTION': { cwe: 'CWE-113', confirmedSeverity: 'medium', proof: 'header-split', note: 'CRLF survives into response header value.' },
+  'PATH XSS': { cwe: 'CWE-79', confirmedSeverity: 'high', proof: 'execution', note: 'Path/hash fixture executes in page origin; encoded reflection is not XSS.' },
+  'REDIRECT XSS': { cwe: 'CWE-79', confirmedSeverity: 'high', proof: 'execution', note: 'javascript:/data: redirect value executes on navigation click.' },
   'OPEN REDIRECT': { cwe: 'CWE-601', confirmedSeverity: 'medium', proof: 'external-redirect', note: 'External destination reached without allowlist.' },
   'PATH TRAVERSAL': { cwe: 'CWE-22', confirmedSeverity: 'high', proof: 'file-access', note: 'Detection only in this toolkit; confirmation needs lab file-access proof.' },
   'HTTP PARAMETER POLLUTION': { cwe: 'CWE-235', confirmedSeverity: 'low', proof: 'parser-differential', note: 'Duplicate params alone are informational; impact needs front/back parser differential.' },
@@ -51,6 +53,9 @@ export const TAXONOMY = {
   'CSP': { cwe: 'CWE-693', confirmedSeverity: 'low', proof: 'policy-observation', note: 'Missing/weak CSP is defense-in-depth weakness, never an XSS finding by itself.' },
   'COOKIE': { cwe: 'CWE-1004', confirmedSeverity: 'low', proof: 'attribute-observation', note: 'Missing HttpOnly matters only with a separate XSS.' },
   'INVENTORY': { cwe: 'CWE-200', confirmedSeverity: 'info', proof: 'observation', note: 'Attack-surface inventory.' },
+  'COVERAGE': { cwe: 'CWE-200', confirmedSeverity: 'info', proof: 'observation', note: 'Scan coverage summary.' },
+  'LOGIN WALL': { cwe: 'CWE-200', confirmedSeverity: 'info', proof: 'observation', note: 'Authenticated surface not reached.' },
+  'JS-RECON PATTERN': { cwe: 'CWE-200', confirmedSeverity: 'info', proof: 'observation', note: 'Static pattern only; no LAN scan.' },
   'BROWSER VERIFICATION': { cwe: 'CWE-200', confirmedSeverity: 'info', proof: 'observation', note: 'Verification engine status/fallback.' },
 };
 

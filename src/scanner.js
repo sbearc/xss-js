@@ -40,9 +40,9 @@ import { CATEGORIES } from './categories.js';
 import { generateMarker, inertPolyglot } from './marker.js';
 import { analyzeInjections } from './injection/index.js';
 import { ToolkitError } from './errors.js';
-import { verifyWithBrowser } from './browser-verify.js';
+import { verifyWithBrowser, VALID_TAG_EVENTS, adaptivePairs } from './browser-verify.js';
 import { createLocalCollector } from './blind.js';
-import { mineJs } from './js-mining.js';
+import { mineJs, hasUrlPlaceholder, isConcreteEndpoint } from './js-mining.js';
 import { analyzeJwt, findJwts } from './jwt.js';
 import { techFingerprint, parseRobots, parseSitemap, apiPathsFromUrls, subdomainsFromCt, subdomainsFromUrls, mergeSubdomains, waybackUrls } from './recon.js';
 import { wsEchoCheck } from './ws-check.js';
@@ -67,6 +67,91 @@ export function isLocalTarget(rawUrl) {
       || /^127\./.test(hostname) || /^10\./.test(hostname) || /^192\.168\./.test(hostname)
       || /^172\.(1[6-9]|2\d|3[01])\./.test(hostname) || hostname === '0.0.0.0';
   } catch { return false; }
+}
+
+
+/** Sitemap/feed/XML/static resources are discovery inputs, never deep-scan
+ *  targets: no parameter/DOM surface, and sitemap indexes fan out into
+ *  dozens of .xml files that each used to burn a full scan slot. */
+const NON_SCANNABLE_EXT = /\.(?:xml|rss|atom|css|mjs|js|webmanifest|png|jpe?g|gif|svg|ico|woff2?|ttf|map|webp|mp4|webm|pdf|zip|txt)(?:\?|$)/i;
+export function isScannableUrl(rawUrl) {
+  let u;
+  try { u = new URL(rawUrl); } catch { return false; }
+  if (!/^https?:$/.test(u.protocol)) return /^wss?:$/.test(u.protocol);
+  if (hasUrlPlaceholder(u.pathname + u.search)) return false;
+  if (NON_SCANNABLE_EXT.test(u.pathname)) return false;
+  if (/(?:^|\/)(?:sitemap[^/]*|robots|feed|rss|atom)(?:\/|$)/i.test(u.pathname)) return false;
+  return true;
+}
+/** HTML URLs worth queueing from a sitemap body: same origin, scannable,
+ *  deduped, capped. Child sitemap .xml entries are returned separately so
+ *  the caller can parse them without ever queueing them as targets. */
+export function sitemapQueueUrls(text, origin, cap = 30) {
+  const html = []; const childSitemaps = []; const seen = new Set();
+  for (const u of parseSitemap(text)) {
+    let x; try { x = new URL(u); } catch { continue; }
+    if (x.origin !== origin || seen.has(x.href)) continue;
+    seen.add(x.href);
+    if (/\.xml(?:\?|$)/i.test(x.pathname) || /sitemap/i.test(x.pathname)) childSitemaps.push(x.href);
+    else if (isScannableUrl(x.href) && html.length < cap) html.push(x.href);
+  }
+  return { html, childSitemaps: childSitemaps.slice(0, 5) };
+}
+export function frontierPriority(item) {
+  if (item.priority != null) return item.priority;
+  const u = item.url;
+  if (u.includes('?') || u.includes('/frame') || /\/level\d/.test(u)) return 0;
+  if (/\/(?:api|graphql|v\d+)(?:\/|$)/.test(u)) return 1;
+  return 2;
+}
+
+
+const PARAM_PRIORITY = /^(q|query|search|keyword|term|name|title|input|text|comment|message|redirect|return|next|url|uri|callback|continue|dest|target|goto|ref|id|page|lang|locale)$/i;
+/** Every parameter source that must reach Chromium fixtures, not just
+ *  inventory: URL query, SPA hash-route fragment, JS-mined names (inline +
+ *  external bundles), GET/POST form fields, link/API-endpoint query names.
+ *  Search/redirect-ish names first so the cap never drops the juicy ones
+ *  behind utm_* noise. */
+export function buildPlanParams({ getParams = [], fragmentParams = [], minedParams = [],
+  forms = [], fields = [], links = [], endpoints = [], cap = 12 } = {}) {
+  const byKey = new Map();
+  const add = (name, source) => {
+    if (!name || name === '(unnamed)' || name === '(raw fragment)') return;
+    const key = `${source === 'fragment' ? 'fragment' : 'query'}:${name}`;
+    if (!byKey.has(key)) byKey.set(key, { name, source });
+  };
+  for (const p of getParams) add(p.name, 'query');
+  for (const p of fragmentParams) add(p.name ?? p, 'fragment');
+  for (const name of minedParams) add(name, 'js-mined');
+  forms.forEach((form, i) => {
+    for (const f of fields.filter((x) => x.formIndex === i)) {
+      if (f.type !== 'hidden' && f.element !== 'button') add(f.name, `form-${form.method}`);
+    }
+  });
+  for (const link of [...links, ...endpoints]) {
+    try {
+      const u = new URL(link, 'http://placeholder.invalid');
+      for (const name of u.searchParams.keys()) add(name, 'link');
+      if (u.hash.includes('?')) {
+        for (const name of new URLSearchParams(u.hash.slice(u.hash.indexOf('?') + 1)).keys()) add(name, 'fragment');
+      }
+    } catch {}
+  }
+  return [...byKey.values()]
+    .sort((a, b) => (PARAM_PRIORITY.test(b.name) ? 1 : 0) - (PARAM_PRIORITY.test(a.name) ? 1 : 0))
+    .slice(0, cap);
+}
+export function detectBlockers({ status = 200, finalUrl = '', rawUrl = '', html = '',
+  csp = null, paramsFound = 0, forms = 0 } = {}) {
+  const blockers = [];
+  if (status === 403 || status === 429) blockers.push(`WAF/block HTTP ${status}`);
+  const loginRedirect = /\/(login|signin|sign-in|auth)(\/|\?|$)/i.test(finalUrl)
+    && !/\/(login|signin|sign-in|auth)(\/|\?|$)/i.test(rawUrl);
+  const passwordForm = /<input[^>]+type=["']password["']/i.test(html);
+  if (loginRedirect || passwordForm) blockers.push('login wall (redirect/password form)');
+  if (csp?.blocksInlineScript) blockers.push(`strict CSP (${csp.grade}) blocks inline execution`);
+  if (!paramsFound && !forms) blockers.push('no parameters or forms discovered');
+  return blockers;
 }
 
 export async function fetchWithTimeout(url, { timeout = 10000, method = 'GET', body = null, headers = {}, redirect = 'follow' } = {}) {
@@ -267,6 +352,25 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   };
   const progress = (stage, percent, message) => emit.onProgress?.({ stage, percent, message, url: rawUrl });
 
+  if (!isScannableUrl(rawUrl)) {
+    // Sitemap/feed/XML/static: parse for HTML links only, never deep-scan.
+    let links = [];
+    try {
+      const r = await fetchWithTimeout(rawUrl, { timeout, headers });
+      if (r.ok) links = sitemapQueueUrls(r.text, url.origin).html;
+    } catch {}
+    progress('done', 100, `done ${rawUrl}: non-HTML resource, deep scan skipped (${links.length} HTML links queued)`);
+    const f = finding(base, { status: 'INFO', category: 'NON-HTML RESOURCE', severity: 'info', cwe: 'CWE-200',
+      title: 'Non-HTML resource skipped (sitemap/feed/XML/static)',
+      evidence: `${rawUrl} is a discovery input, not a parameter/DOM surface; ${links.length} same-origin HTML URLs extracted`,
+      reproducibleSteps: ['Fetch the resource and parse it for HTML URLs.'],
+      remediation: 'No action; HTML URLs from the sitemap are scanned instead.' });
+    return { url: rawUrl, mode, local, authorized: Boolean(authorized),
+      inventory: { status: 200, skipped: 'non-html' }, links,
+      mined: { endpoints: [], params: [], websockets: [] }, engines: [],
+      findings: [f], summary: { VULN: 0, POTENTIAL: 0, INFO: 1, total: 1 },
+      verification: null, scope: 'Non-HTML resource: link extraction only, no deep scan.' };
+  }
   progress('fetch', 5, mode === 'passive'
     ? 'passive mode (public target, no authorization): single GET, offline analysis only'
     : `lab/authorized mode (${local ? 'local target' : training ? 'public XSS training site, auto-authorized' : '--authorized'}): inert marker checks enabled`);
@@ -283,7 +387,22 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   // Identical-content pages (soft-404 / SPA shell served for every path):
   // deep checks (marker/stored/API/Chromium) already ran on this exact body
   // for this origin — record and skip instead of re-running the full stack.
-  const isHtmlPage = /text\/html/i.test(page.headers['content-type'] ?? '')
+  const contentType = page.headers['content-type'] ?? '';
+  if (/(?:xml|rss|atom)/i.test(contentType) || /^\s*(<\?xml|<rss[\s>]|<feed[\s>]|<urlset[\s>]|<sitemapindex[\s>])/i.test(html)) {
+    const links = sitemapQueueUrls(html, url.origin).html;
+    progress('done', 100, `done ${rawUrl}: XML/feed content, deep scan skipped (${links.length} HTML links queued)`);
+    const f = finding(base, { status: 'INFO', category: 'NON-HTML RESOURCE', severity: 'info', cwe: 'CWE-200',
+      title: 'XML/feed content skipped (not an HTML surface)',
+      evidence: `content-type=${contentType || 'unknown'}; body is XML/feed; ${links.length} same-origin HTML URLs extracted`,
+      reproducibleSteps: ['Fetch the URL and inspect content-type/body.'],
+      remediation: 'No action; HTML URLs from the feed/sitemap are scanned instead.' });
+    return { url: rawUrl, mode, local, authorized: Boolean(authorized),
+      inventory: { status: page.status, finalUrl: page.finalUrl, durationMs: page.durationMs, skipped: 'xml-content' },
+      links, mined: { endpoints: [], params: [], websockets: [] }, engines: [],
+      findings: [f], summary: { VULN: 0, POTENTIAL: 0, INFO: 1, total: 1 },
+      verification: null, scope: 'XML/feed content: link extraction only, no deep scan.' };
+  }
+  const isHtmlPage = /text\/html/i.test(contentType)
     || /^\s*(<!doctype|<html)/i.test(html);
   if (contentCache && isHtmlPage && html.length > 0) {
     const hash = contentHash(html);
@@ -659,7 +778,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
         const spec = JSON.parse(r.text);
         const paths = Object.keys(spec.paths ?? {});
         if (paths.length) {
-          for (const pth of paths) minedEndpoints.add(pth);
+          for (const pth of paths) if (isConcreteEndpoint(pth)) minedEndpoints.add(pth);
           add({
             status: 'INFO', category: 'OPENAPI DISCOVERY', severity: 'info', cwe: 'CWE-200',
             title: `OpenAPI spec at ${path}`, evidence: `${paths.length} paths: ${paths.slice(0, 10).join(', ')}`,
@@ -701,6 +820,12 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     reproducibleSteps: ['Parse JS bundles, OpenAPI, robots/sitemap for endpoint references.'],
     remediation: 'No action; mined endpoints feed the API checks below.',
   });
+  if (/new WebSocket\s*\(/.test(html) && /(?:192\.168\.|10\.\d+\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(html)) add({
+    status: 'INFO', category: 'JS-RECON PATTERN', severity: 'info', cwe: 'CWE-200',
+    title: 'WebSocket + private-IP range pattern in client JS (static only)',
+    evidence: 'client JS references WebSocket and RFC1918 ranges; an XSS in this origin could pivot to intranet timing scans — impact rationale only, no LAN scan performed',
+    reproducibleSteps: ['Inspect client JS for WebSocket construction against private ranges.'],
+    remediation: 'Treat XSS severity in authenticated origins as intranet-pivot capable; CSP + output encoding.' });
   for (const token of findJwts(html + ' ' + headerText).slice(0, 3)) {
     const analysis = analyzeJwt(token);
     if (!analysis) continue;
@@ -1077,6 +1202,8 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     }
   }
 
+  const coverage = { paramsFound: 0, paramsExecuted: 0, params: [], forms: htmlInv.forms.length,
+    apiEndpoints: allMined.endpoints.length, pathFixtures: 0, blockers: [] };
   let verification = null;
   if (verify || browser) {
     if (mode !== 'lab') {
@@ -1089,23 +1216,54 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
       });
     } else {
       progress('browser-verify', 96, 'Playwright Chromium verification (detection candidates -> CONFIRMED/POTENTIAL/FALSE POSITIVE)');
-      const planParams = [...getParams];
-      for (const name of mineJs(html, rawUrl).params) {
-        if (!planParams.some((c) => c.name === name)) planParams.push({ name });
-      }
-      htmlInv.forms.forEach((form, formIdx) => {
-        if (form.method !== 'get') return;
-        for (const field of htmlInv.fields.filter((f) => f.formIndex === formIdx)) {
-          if (field.type !== 'hidden' && field.element !== 'button' && field.name !== '(unnamed)'
-            && !planParams.some((c) => c.name === field.name)) planParams.push({ name: field.name });
-        }
+      const planParams = buildPlanParams({
+        getParams, fragmentParams: urlInfo.fragmentParams,
+        minedParams: allMined.params, forms: htmlInv.forms, fields: htmlInv.fields,
+        links: [...html.matchAll(/href=["']([^"']+)["']/g)].map((m) => m[1]),
+        endpoints: allMined.endpoints,
       });
+      coverage.paramsFound = planParams.length;
+      coverage.params = planParams.map((x) => `${x.source}:${x.name}`);
+      const runPathFixtures = !siteCache.has(`pathfix:${url.origin}`);
+      if (runPathFixtures) siteCache.add(`pathfix:${url.origin}`);
+      // Adaptive tag/event survival probe (once per origin, capped): which
+      // tags/events pass this target's filter unencoded and unblocked?
+      let adaptive = [];
+      const probeParam = planParams.find((x) => x.source !== 'fragment');
+      if (probeParam && !siteCache.has(`adaptive:${url.origin}`)) {
+        siteCache.add(`adaptive:${url.origin}`);
+        const tags = Object.keys(VALID_TAG_EVENTS);
+        const events = [...new Set(Object.values(VALID_TAG_EVENTS).flat())];
+        const probe = async (value) => {
+          const u = new URL(rawUrl); u.searchParams.set(probeParam.name, value);
+          const r = await fetchWithTimeout(u.href, { timeout: Math.min(timeout, 4000), headers });
+          return r.ok && r.status < 400 ? r.text : '';
+        };
+        const survivingTags = [];
+        for (const tag of tags) {
+          const text = await probe(`<${tag} data-xss-probe="1">x</${tag}>`);
+          if (text.includes(`<${tag} data-xss-probe`)) survivingTags.push(tag);
+        }
+        const survivingEvents = [];
+        for (const event of events) {
+          const text = await probe(`<b ${event}="1">x</b>`);
+          if (text.includes(`<b ${event}=`)) survivingEvents.push(event);
+        }
+        adaptive = adaptivePairs(survivingTags, survivingEvents);
+        coverage.adaptivePairs = adaptive.map((x) => `${x.tag}/${x.event}`);
+      }
+      const maxLengths = htmlInv.fields.map((f) => Number(f.maxlength)).filter((n) => n > 0);
+      const maxLength = maxLengths.length ? Math.min(...maxLengths) : null;
+      if (maxLength) coverage.maxLength = maxLength;
       const planForms = htmlInv.forms.map((form, formIdx) => ({
         ...form, fields: htmlInv.fields.filter((f) => f.formIndex === formIdx),
       }));
+      let verifyTimer;
       verification = await Promise.race([verifyWithBrowser(rawUrl,
-        { getParams: planParams.slice(0, 8), forms: planForms, submitForms, html, csp: cspValue, headers, collectorOrigin: blindCollector?.origin ?? null, websockets: allMined.websockets },
-        { headless, timeout, evidenceDir, executablePath: chromiumPath }), new Promise((r) => setTimeout(() => r({ available: false, reason: 'browser verify timeout 90s per target', records: [] }), 90000))]);
+        { getParams: planParams, forms: planForms, submitForms, html, csp: cspValue, headers, collectorOrigin: blindCollector?.origin ?? null, websockets: allMined.websockets, pathFixtures: runPathFixtures, adaptivePairs: adaptive, maxLength },
+        { headless, timeout, evidenceDir, executablePath: chromiumPath }),
+        new Promise((r) => { verifyTimer = setTimeout(() => r({ available: false, reason: 'browser verify timeout 90s per target', records: [] }), 90000); })]);
+      clearTimeout(verifyTimer);
       if (!verification.available) {
         add({
           status: 'INFO', category: 'BROWSER VERIFICATION', severity: 'info', cwe: 'CWE-200',
@@ -1145,6 +1303,22 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     }
   }
 
+  coverage.paramsExecuted = verification?.available
+    ? new Set(verification.records.map((r) => r.parameter).filter((x) => /^(query|fragment):/.test(x ?? ''))).size : 0;
+  coverage.pathFixtures = verification?.records?.find((r) => r.category === 'PATH XSS')?.detail?.variantsExecuted ?? 0;
+  coverage.blockers = detectBlockers({ status: page.status, finalUrl: page.finalUrl, rawUrl,
+    html, csp: cspAssessment, paramsFound: coverage.paramsFound, forms: coverage.forms });
+  if (coverage.blockers.some((b) => b.startsWith('login wall'))) add({
+    status: 'INFO', category: 'LOGIN WALL', severity: 'info', cwe: 'CWE-200',
+    title: 'Login wall detected (authenticated surface not reached)',
+    evidence: `finalUrl=${page.finalUrl}; password form or login redirect present; supply a session via --cookie-env/--header for authenticated coverage`,
+    reproducibleSteps: ['Fetch the URL and observe login redirect/password form.'],
+    remediation: 'No action; coverage is limited to the unauthenticated surface without a session.' });
+  add({ status: 'INFO', category: 'COVERAGE', severity: 'info', cwe: 'CWE-200',
+    title: 'Scan coverage for this target',
+    evidence: `params found=${coverage.paramsFound} [${coverage.params.join(', ') || 'none'}] executed=${coverage.paramsExecuted}; forms=${coverage.forms}; apiEndpoints=${coverage.apiEndpoints}; pathFixtures=${coverage.pathFixtures}; blockers=[${coverage.blockers.join('; ') || 'none'}]`,
+    reproducibleSteps: ['Compare discovered parameters against Chromium-executed fixtures in the report.'],
+    remediation: 'No action; blockers explain zero-CONFIRMED results on hardened/authenticated sites.' });
   const rawLinks = [
     ...[...html.matchAll(/href=["']([^"'#]+)["']/g)].map((m) => m[1]),
     ...[...html.matchAll(/<(?:iframe|frame)[^>]+src=["']([^"']+)["']/g)].map((m) => m[1]),
@@ -1162,8 +1336,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   });
   const links = [...new Set(rawLinks
     .map((m) => { try { return new URL(m, rawUrl).href; } catch { return null; } })
-    .filter((u) => u && new URL(u).origin === url.origin
-      && !/\.(css|js|mjs|json|webmanifest|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|map|webp|mp4|webm|pdf|zip)(\?|$)/i.test(u)))];
+    .filter((u) => u && new URL(u).origin === url.origin && isScannableUrl(u)))];
   progress('dedup', 98, 'deduplicating findings');
   const deduped = dedupeFindings(findings);
   const summary = {
@@ -1174,7 +1347,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   };
   progress('done', 100, `done ${rawUrl}: ${summary.total} findings`);
   return {
-    url: rawUrl, mode, local, authorized: Boolean(authorized), inventory, links, mined: allMined,
+    url: rawUrl, mode, local, authorized: Boolean(authorized), inventory, links, mined: allMined, coverage,
     engines: injection.engines, findings: deduped, summary,
     verification: verification ? {
       available: verification.available, engine: verification.engine ?? null,
@@ -1227,11 +1400,18 @@ export async function scanWebSocketTarget(rawUrl, opts = {}, emit = {}) {
     }
     const foreign = await wsEchoCheck(rawUrl, marker, Math.min(timeout, 5000),
       { origin: 'https://attacker.lab', headers });
-    if (foreign.ok) add({
+    const authenticated = Boolean(headers.cookie || headers.authorization);
+    if (foreign.ok && authenticated) add({
       status: 'VULN', category: 'CSWSH', severity: 'high', cwe: 'CWE-352', classification: 'CONFIRMED',
-      title: 'Cross-Site WebSocket Hijacking: foreign Origin accepted (CONFIRMED)',
-      evidence: 'upgrade with Origin https://attacker.lab succeeded; server does not validate Origin',
-      reproducibleSteps: ['Connect with a foreign Origin header and observe upgrade success.'],
+      title: 'Cross-Site WebSocket Hijacking: foreign Origin accepted with authenticated session (CONFIRMED)',
+      evidence: 'upgrade with Origin https://attacker.lab succeeded while carrying the supplied authenticated session headers; server does not validate Origin',
+      reproducibleSteps: ['Connect with a foreign Origin header plus the authenticated session and observe upgrade success.'],
+      remediation: 'Validate Origin allowlist on WS upgrade; require CSRF token for cookie-auth WS.' });
+    else if (foreign.ok) add({
+      status: 'POTENTIAL', category: 'CSWSH', severity: 'medium', cwe: 'CWE-352', classification: 'POTENTIAL',
+      title: 'Foreign Origin accepted on WS upgrade (CSWSH not proven: no authenticated session supplied)',
+      evidence: 'upgrade with Origin https://attacker.lab succeeded without credentials; hijack impact requires a cookie-authenticated session a foreign site can ride — retest with --cookie-env/--header to confirm',
+      reproducibleSteps: ['Retest with an authenticated session supplied; foreign-Origin upgrade success then confirms CSWSH.'],
       remediation: 'Validate Origin allowlist on WS upgrade; require CSRF token for cookie-auth WS.' });
   }
   const deduped = dedupeFindings(findings);
@@ -1326,57 +1506,91 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
     // Surface recon immediately, not after the whole scan finishes.
     for (const f of reconFindings) emitOnce(f);
   }
-  if (crawl && first && !isLocalTarget(first)) {
+  const discoveredUrls = [];
+  if (crawl && first) {
     try {
       const origin = new URL(first).origin;
-      const sm = await fetchWithTimeout(`${origin}/sitemap.xml`, { timeout: 4000 });
-      if (sm.ok) for (const u of parseSitemap(sm.text).slice(0, 30)) {
-        try { if (new URL(u).origin === origin) urls.push(u); } catch {}
+      // Sitemap is a discovery input: parse it (and up to 5 child sitemaps
+      // from an index) for HTML URLs; .xml files themselves never queue.
+      const queue = [`${origin}/sitemap.xml`];
+      const seenSitemaps = new Set();
+      while (queue.length && seenSitemaps.size < 6 && discoveredUrls.length < 30) {
+        const smUrl = queue.shift();
+        if (seenSitemaps.has(smUrl)) continue;
+        seenSitemaps.add(smUrl);
+        const sm = await fetchWithTimeout(smUrl, { timeout: 4000 });
+        if (!sm.ok) continue;
+        const { html, childSitemaps } = sitemapQueueUrls(sm.text, origin, 30 - discoveredUrls.length);
+        discoveredUrls.push(...html);
+        queue.push(...childSitemaps);
       }
       const rb = await fetchWithTimeout(`${origin}/robots.txt`, { timeout: 4000 });
-      if (rb.ok) for (const path of parseRobots(rb.text).slice(0, 20)) urls.push(origin + path);
+      if (rb.ok) for (const path of parseRobots(rb.text).slice(0, 20)) {
+        const u = origin + path;
+        if (isScannableUrl(u)) discoveredUrls.push(u);
+      }
     } catch {}
   }
   const results = [];
   const visited = new Set();
-  const normalize = (u) => { const x = new URL(u); x.hash = ''; return x.href; };
-  let frontier = [
-    ...subdomainUrls.filter((u) => !urls.includes(u)).map((u) => ({ url: u, depth: 0, priority: -1 })),
-    ...urls.map((u) => ({ url: u, depth: 0 })),
-  ];
+  const enqueued = new Set();
+  const normalize = (u) => { const x = new URL(u); if (!/[/?=]/.test(x.hash)) x.hash = ''; return x.href; };
+  let frontier = [];
+  const enqueue = (url, depth, priority, force = false) => {
+    let key;
+    try { key = normalize(url); } catch { return; }
+    if (enqueued.has(key) || visited.has(key)) return;
+    if (!force && !isScannableUrl(url) && !/^wss?:/.test(url)) return;
+    if (hasUrlPlaceholder(url)) return;
+    enqueued.add(key);
+    frontier.push({ url, depth, ...(priority != null ? { priority } : {}) });
+  };
+  for (const u of subdomainUrls) enqueue(u, 0, -1);
+  for (const u of urls) enqueue(u, 0, null, true); // explicit target: xml parses for links, deep scan skipped in scanTarget
+  for (const u of discoveredUrls) enqueue(u, 1);
+  // Duplicate-shell / non-HTML results do not consume the deep-scan budget,
+  // but total processed pages stay capped so SPA route floods terminate.
+  let deepScanned = 0;
+  const maxProcessed = maxPages + 50;
   try {
-    while (frontier.length && results.length < maxPages) {
-      frontier.sort((a, b) => (a.priority ?? (a.url.includes('?') || a.url.includes('/frame') || /\/level\d/.test(a.url) ? 0 : 2))
-        - (b.priority ?? (b.url.includes('?') || b.url.includes('/frame') || /\/level\d/.test(b.url) ? 0 : 2)));
-      const batch = frontier.filter(({ url }) => !visited.has(normalize(url)))
-        .slice(0, maxPages - results.length);
-      frontier = [];
+    while (frontier.length && deepScanned < maxPages && results.length < maxProcessed) {
+      frontier.sort((a, b) => frontierPriority(a) - frontierPriority(b));
+      const batch = [];
+      const batchSeen = new Set();
+      for (const item of frontier) {
+        const key = normalize(item.url);
+        if (visited.has(key) || batchSeen.has(key)) continue;
+        batchSeen.add(key);
+        batch.push(item);
+        if (batch.length >= Math.max(1, maxPages - deepScanned)) break;
+      }
+      frontier = frontier.filter((item) => !batchSeen.has(normalize(item.url)));
       if (!batch.length) break;
       for (const { url } of batch) visited.add(normalize(url));
       const batchResults = await pool(batch, opts.concurrency ?? 3, ({ url }) => scanTarget(url, scanOpts, emit));
       results.push(...batchResults);
+      deepScanned += batchResults.filter((r) => !r.inventory?.duplicateOf && !r.inventory?.skipped).length;
       // Crawl only in lab/authorized mode: passive public stays single-GET.
       if (crawl) {
         for (const [i, r] of batchResults.entries()) {
+          if (r.inventory?.duplicateOf) continue; // shell routes queue nothing new
           if (r.mode !== 'lab' || batch[i].depth >= crawlDepth) continue;
-          // Auto-scan discovered wss:// and api endpoints as direct targets
           for (const ws of r.mined?.websockets ?? []) {
             try {
               const wsUrl = ws.startsWith('ws') ? ws
                 : new URL(ws, r.url).href.replace(/^http/, 'ws');
-              if (!visited.has(normalize(wsUrl))) frontier.push({ url: wsUrl, depth: batch[i].depth + 1 });
+              enqueue(wsUrl, batch[i].depth + 1, 1);
             } catch {}
           }
           for (const ep of r.mined?.endpoints ?? []) {
             try {
+              if (!isConcreteEndpoint(ep)) continue;
               const epUrl = new URL(ep, r.url);
               if (epUrl.origin !== new URL(r.url).origin) continue;
-              if (!visited.has(normalize(epUrl.href))) frontier.push({ url: epUrl.href, depth: batch[i].depth + 1, priority: 3 });
+              enqueue(epUrl.href, batch[i].depth + 1, 1);
             } catch {}
           }
-          for (const link of r.links ?? []) {
-            if (!visited.has(normalize(link))) frontier.push({ url: link, depth: batch[i].depth + 1 });
-          }
+          for (const link of r.links ?? []) enqueue(link, batch[i].depth + 1);
         }
       }
     }
@@ -1402,6 +1616,15 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
     tool: 'xss.js Web Injection Research Toolkit', generatedAt: new Date().toISOString(),
     targets: results, findings,
     summary: {
+      coverage: {
+        paramsFound: results.reduce((n, r) => n + (r.coverage?.paramsFound ?? 0), 0),
+        paramsExecuted: results.reduce((n, r) => n + (r.coverage?.paramsExecuted ?? 0), 0),
+        forms: results.reduce((n, r) => n + (r.coverage?.forms ?? 0), 0),
+        apiEndpoints: results.reduce((n, r) => n + (r.coverage?.apiEndpoints ?? 0), 0),
+        pathFixtures: results.reduce((n, r) => n + (r.coverage?.pathFixtures ?? 0), 0),
+        subdomainsQueued: subdomainUrls.length,
+        blockers: [...new Set(results.flatMap((r) => r.coverage?.blockers ?? []))],
+      },
       targets: results.length,
       VULN: findings.filter((f) => f.status === 'VULN').length,
       POTENTIAL: findings.filter((f) => f.status === 'POTENTIAL').length,

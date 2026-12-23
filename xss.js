@@ -224,6 +224,8 @@ async function runAutoscan(opts, c) {
   if (Object.keys(authHeaders).length) console.error(c.gray(`auth session: ${Object.keys(authHeaders).join(', ')} (values redacted)`));
   // Overall-monotonic progress; spinner line cleared before findings/done.
   const progress = createProgressReporter({ stream: progressStream, isTTY: Boolean(progressStream.isTTY && textMode) });
+  const printedDone = new Set();
+  let duplicateDoneCount = 0;
   progress.start();
   const result = await scanUrls(urls, {
     timeout, concurrency,
@@ -248,9 +250,14 @@ async function runAutoscan(opts, c) {
   }, {
     onProgress: ({ percent, message }) => {
       if (percent === 100) {
-        // Per-target done is a permanent line, not overall 100%.
-        if (progressStream.isTTY && textMode) progress.printLine(`✔ ${message}`.slice(0, progress.width));
-        else if (opts.verbose) progressStream.write(`✔ ${message}`.slice(0, 180) + '\n');
+        // Per-target done is a permanent line, not overall 100%. Same URL
+        // prints once; duplicate-shell lines are counted, not repeated.
+        if (/duplicate page content/.test(message)) { duplicateDoneCount++; }
+        else if (!printedDone.has(message)) {
+          printedDone.add(message);
+          if (progressStream.isTTY && textMode) progress.printLine(`✔ ${message}`.slice(0, progress.width));
+          else if (opts.verbose) progressStream.write(`✔ ${message}`.slice(0, 180) + '\n');
+        }
         progress.update(null, 'scanning…'); // keep high-water percent
       } else {
         progress.update(percent, message);
@@ -279,11 +286,14 @@ async function runAutoscan(opts, c) {
   });
 
   progress.finish();
+  if (duplicateDoneCount) console.error(c.gray(`✔ duplicate shell pages skipped (deep scan already ran on identical body): ${duplicateDoneCount}`));
   for (const e of result.summary.errors) console.error(c.red(`[ERROR] ${e.url} - ${e.error}`));
   const s = result.summary;
   const summaryLine = `Summary: targets=${s.targets} total=${s.total} VULN=${s.VULN} POTENTIAL=${s.POTENTIAL} INFO=${s.INFO} errors=${s.errors.length}`;
   const cats = ['REFLECTED','DOM','POSTMESSAGE','STORED','BLIND','mXSS','CSTI','HTML','CSS','SVG','MARKDOWN','SSTI','SQLI','CORS','CACHE','EXPOSURE','GRAPHQL','JWT','WEBSOCKET','UPLOAD-SVG','SERVICE-WORKER','HIDDEN-PARAM','SUBDOMAIN','JS-MINING','CLICKJACKING','CSP','COOKIE'];
   console.error(c.gray(`Coverage: ${s.targets} targets, categories checked: ${cats.join(', ')}`));
+  const cov = s.coverage ?? {};
+  console.error(c.gray(`Surface: params found=${cov.paramsFound ?? 0} executed=${cov.paramsExecuted ?? 0} forms=${cov.forms ?? 0} apiEndpoints=${cov.apiEndpoints ?? 0} pathFixtures=${cov.pathFixtures ?? 0} subdomainsQueued=${cov.subdomainsQueued ?? 0} blockers=[${(cov.blockers ?? []).join('; ') || 'none'}]`));
   console.error(c.gray('Chain: crawl -> subdomain/JS/API mining -> params -> 97 fixtures Chromium execute -> CONFIRMED/POTENTIAL -> PoC link -> reports'));
   if (!opts.out && format === 'text' && !opts['no-report']) {
     const { mkdir, rm } = await import('node:fs/promises');

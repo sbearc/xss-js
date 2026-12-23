@@ -30,8 +30,9 @@ export function analyzeUrl(rawUrl) {
   catch { throw new ToolkitError(`Invalid URL: ${rawUrl}`, 'E_BAD_URL', 'Example: http://localhost:3000/search?q=demo#tab=profile'); }
 
   const fragment = url.hash ? url.hash.slice(1) : '';
-  const fragmentParams = fragment.includes('=')
-    ? paramList(fragment.replace(/^\?/, ''), 'fragment')
+  const fragmentQuery = fragment.includes('?') ? fragment.slice(fragment.indexOf('?') + 1) : fragment;
+  const fragmentParams = fragmentQuery.includes('=')
+    ? paramList(fragmentQuery.replace(/^\?/, ''), 'fragment')
     : (fragment ? [{ source: 'fragment', name: '(raw fragment)', value: fragment, encoding: describeEncoding(fragment) }] : []);
 
   return {

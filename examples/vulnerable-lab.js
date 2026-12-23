@@ -20,7 +20,9 @@ export function createVulnerableLab() {
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
   const server = createServer((req, res) => {
-    const url = new URL(req.url, 'http://127.0.0.1');
+    let url;
+    try { url = new URL(req.url, 'http://127.0.0.1'); }
+    catch { url = { pathname: String(req.url).split('?')[0], search: '', searchParams: new URLSearchParams() }; }
     requests.push({ method: req.method, path: url.pathname, query: url.search });
     if (req.method === 'POST' && url.pathname === '/comment') {
       let body = '';

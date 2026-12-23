@@ -5,12 +5,27 @@ const SECRET_PATTERNS = [
   ['bearer-token', /\bBearer\s+[A-Za-z0-9._-]{16,}/g],
   ['private-key', /-----BEGIN (?:RSA |EC )?PRIVATE KEY-----/g],
 ];
+/** Unresolved template/JS-expression placeholders are not concrete paths:
+ *  /v2/disputes/${encodeURIComponent(t.id)}/decide, /users/{id}, {{id}}. */
+export function hasUrlPlaceholder(value) {
+  const text = String(value ?? '');
+  let decoded = text;
+  try { decoded = decodeURIComponent(text); } catch {}
+  return /\$\{|%24%7b|encodeURIComponent\s*\(|\{\{|\{[a-zA-Z_][\w-]*\}|\+\s*[a-zA-Z_$][\w$]*\s*\+/.test(decoded)
+    || /\$\{/.test(text);
+}
+const NON_HTML_EXT = /\.(?:xml|rss|atom|css|png|jpe?g|gif|svg|ico|woff2?|ttf|map|webp|mp4|webm|pdf|zip|txt)(?:\?|$)/i;
+export function isConcreteEndpoint(value) {
+  const text = String(value ?? '');
+  return Boolean(text) && !hasUrlPlaceholder(text) && !NON_HTML_EXT.test(text)
+    && !/(?:sitemap|robots|feed|rss|atom)/i.test(text.split('?')[0]);
+}
 export function mineJs(source, sourceUrl = '') {
   const endpoints = new Set();
-  for (const m of source.matchAll(/['"`](\/(?:api|graphql|v\d+)\/[^'"`\s]*)['"`]/g)) endpoints.add(m[1]);
-  for (const m of source.matchAll(/(?:fetch|axios\.\w+)\(\s*['"`]([^'"`]+)['"`]/g)) endpoints.add(m[1]);
+  for (const m of source.matchAll(/['"`](\/(?:api|graphql|v\d+)\/[^'"`\s]*)['"`]/g)) if (isConcreteEndpoint(m[1])) endpoints.add(m[1]);
+  for (const m of source.matchAll(/(?:fetch|axios\.\w+)\(\s*['"`]([^'"`]+)['"`]/g)) if (isConcreteEndpoint(m[1])) endpoints.add(m[1]);
   for (const m of source.matchAll(/['"`](\/[a-zA-Z0-9_\-./]{2,60})['"`]/g)) {
-    if (!/\.(css|png|jpg|svg|ico|woff2?|map)$/.test(m[1])) endpoints.add(m[1]);
+    if (isConcreteEndpoint(m[1])) endpoints.add(m[1]);
   }
   const params = new Set();
   for (const m of source.matchAll(/[?&]([a-zA-Z_][\w-]*)=/g)) params.add(m[1]);
