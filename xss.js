@@ -171,7 +171,8 @@ async function githubSearchTargets(searchUrl) {
   for (const u of urls.slice(0, 20)) {
     try {
       const origin = new URL(u.startsWith('http') ? u : `https://${u}`).origin;
-      const sec = await fetch(`${origin}/.well-known/security.txt`).then((r) => r.ok ? r.text() : '').catch(() => '');
+      const sec = await fetch(`${origin}/.well-known/security.txt`).then((r) => r.ok ? r.text() : fetch(`${origin}/security.txt`).then((r2) => r2.ok ? r2.text() : '')).catch(() => '');
+      console.error(sec ? `scope ${origin}: found` : `scope ${origin}: no security.txt`);
       if (sec) console.error(`scope ${origin}: ${sec.split('\n').filter((l) => /contact|policy|scope/i.test(l)).join(' | ').slice(0, 200)}`);
     } catch {}
   }
