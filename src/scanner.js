@@ -134,7 +134,7 @@ export function verifyDomFlow(html, pageUrl, marker) {
   const makeElement = (label) => {
     const el = { label, children: [], style: {}, dataset: {},
       setAttribute() {}, getAttribute: () => null, addEventListener() {},
-      appendChild(c) { this.children.push(c); return c; }, querySelector: () => makeElement('qs'),
+      appendChild(c) { this.children.push(c); return c; }, replaceChildren() {}, append() {}, prepend() {}, remove() {}, insertAdjacentHTML() {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, querySelector: () => makeElement('qs'),
       querySelectorAll: () => [] };
     for (const prop of ['innerHTML', 'outerHTML']) {
       let value = '';
