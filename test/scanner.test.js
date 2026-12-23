@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createVulnerableLab } from '../examples/vulnerable-lab.js';
-import { scanTarget, scanUrls, isLocalTarget, dedupeFindings, formatFindingLine } from '../src/scanner.js';
+import { scanTarget, scanUrls, isLocalTarget, dedupeFindings, formatFindingLine, contentHash } from '../src/scanner.js';
+import { createServer } from 'node:http';
 
 const run = promisify(execFile);
 const CLI = new URL('../xss.js', import.meta.url).pathname;
@@ -108,4 +109,65 @@ test('cli: --url --format json emits parseable report, progress on stderr', asyn
     assert.ok(report.summary.total > 0);
     assert.match(stderr, /Summary:/);
   });
+});
+
+test('dedupe: same evidence across pages collapses per origin, occurrences counted', () => {
+  const mk = (url, id) => ({
+    status: 'POTENTIAL', category: 'DOM XSS', url, parameter: null,
+    title: 'DOM source-to-sink flow hint (variable-flow)',
+    evidence: `insertAdjacentHTML: el.insertAdjacentHTML('afterbegin','<style id="georedirect${id}style">') [reachability=conditional]`,
+  });
+  const deduped = dedupeFindings([
+    mk('https://a.example/', '1761222460213'),
+    mk('https://a.example/comments', '1779356674487'),
+    mk('https://a.example/wp-login.php', '1761222460213'),
+    { ...mk('https://a.example/', '1761222460213'), parameter: 'query:q' },
+    mk('https://b.example/', '1761222460213'),
+  ]);
+  assert.equal(deduped.length, 3, JSON.stringify(deduped));
+  const collapsed = deduped.find((f) => f.occurrences === 3);
+  assert.ok(collapsed, 'three pages, one finding');
+  assert.equal(collapsed.affectedUrls.length, 3);
+  assert.match(formatFindingLine(collapsed), /\(x3 pages\)/);
+});
+
+test('identical shell pages: deep scan skipped, no repeated DOM FP', async () => {
+  const shell = (id) => `<html><head><title>shell</title></head><body>
+    <a href="/wp-admin/">admin</a><a href="/phpmyadmin">pma</a><a href="/cgi-bin">cgi</a>
+    <script>
+      var o = 'head'; var i = 'GTM-XXXX'; var dl = 'dataLayer';
+      g.getElementsByTagName(o)[0].insertAdjacentHTML('afterbegin','<style id="georedirect${id}style">body{opacity:0.0 !important;}</style>');
+      j.src = 'https://www.googletagmanager.com/gtm.js?id=' + i + dl;
+    </script></body></html>`;
+  assert.equal(contentHash(shell('1761222460213')), contentHash(shell('1779356674487')));
+  const hits = new Map();
+  const server = createServer((req, res) => {
+    const path = new URL(req.url, 'http://127.0.0.1').pathname;
+    hits.set(path, (hits.get(path) ?? 0) + 1);
+    res.writeHead(200, { 'content-type': 'text/html' })
+      .end(shell(path === '/' ? '1761222460213' : '1779356674487'));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const live = [];
+    const r = await scanUrls([`${base}/`], {
+      timeout: 5000, concurrency: 3, crawl: true, crawlDepth: 2,
+      verify: false, browser: null, submitForms: false, subdomains: false, blind: false,
+    }, { onFinding: (f) => live.push(f) });
+    const dupes = r.targets.filter((t) => t.inventory?.duplicateOf);
+    assert.equal(dupes.length, 3, JSON.stringify(r.targets.map((t) => [t.url, t.inventory?.duplicateOf])));
+    for (const t of dupes) assert.equal(t.summary.total, 1, `${t.url} deep scan must be skipped`);
+    // Duplicate paths were fetched once (the hash check), never deep-probed.
+    for (const path of ['/wp-admin/', '/phpmyadmin', '/cgi-bin']) {
+      assert.equal(hits.get(path), 1, `${path} hits=${hits.get(path)}`);
+    }
+    assert.ok(!r.findings.some((f) => f.status === 'POTENTIAL' && f.category === 'DOM XSS'),
+      JSON.stringify(r.findings.filter((f) => f.category === 'DOM XSS')));
+    assert.ok(!live.some((f) => f.status === 'POTENTIAL' && f.category === 'DOM XSS'));
+    const dupeFinding = r.findings.find((f) => f.category === 'DUPLICATE CONTENT');
+    assert.equal(dupeFinding.occurrences, 3);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
 });

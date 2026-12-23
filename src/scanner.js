@@ -28,6 +28,7 @@
  * is POTENTIAL or INFO. Static patterns alone never produce VULN.
  */
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
 import { analyzeUrl, analyzeHeaders } from './inputs.js';
 import { describeEncoding, survivalMatrix } from './encoding.js';
 import { inventoryHtml } from './html.js';
@@ -104,18 +105,56 @@ export async function pool(items, concurrency, fn) {
   return results;
 }
 
+/** Normalize evidence for cross-page dedupe: dynamic ids (georedirect<digits>),
+ *  marker tokens, long hex/number runs and URLs collapse to placeholders, so
+ *  the same sink/snippet on /, /comments, /wp-login.php is ONE finding. */
+export function normalizeEvidenceText(value) {
+  return String(value ?? '').toLowerCase()
+    .replace(/georedirect\d+/g, 'georedirect#')
+    .replace(/hemkel_[a-z0-9_-]+/g, 'hemkel_marker')
+    .replace(/\b[0-9a-f]{16,}\b/g, '#hex')
+    .replace(/\d{6,}/g, '#')
+    .replace(/https?:\/\/[^\s'")\]]+/g, (m) => { try { return new URL(m).origin; } catch { return m; } })
+    .replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+
+export function findingDedupeKey(f) {
+  let origin = f.url ?? '';
+  try { origin = new URL(f.url).origin; } catch { /* keep raw */ }
+  return [origin, f.status, f.category, f.parameter ?? '',
+    normalizeEvidenceText(f.title), normalizeEvidenceText(f.evidence)].join('|');
+}
+
 export function dedupeFindings(findings) {
   const seen = new Map();
   for (const f of findings) {
-    const key = [f.status, f.category, f.url, f.parameter ?? '', f.title.toLowerCase().replace(/\s+/g, ' ')].join('|');
-    if (!seen.has(key)) seen.set(key, f);
+    const key = findingDedupeKey(f);
+    const existing = seen.get(key);
+    if (!existing) { seen.set(key, { ...f }); continue; }
+    existing.occurrences = (existing.occurrences ?? 1) + 1;
+    existing.affectedUrls = [...new Set([...(existing.affectedUrls ?? [existing.url]), f.url])].slice(0, 10);
   }
   const order = { VULN: 0, POTENTIAL: 1, INFO: 2 };
   return [...seen.values()].sort((a, b) => order[a.status] - order[b.status]);
 }
 
 export function formatFindingLine(f) {
-  return `[${f.status}] ${f.category} - ${f.url} - Evidence: ${f.evidence}`;
+  const pages = f.occurrences > 1 ? ` (x${f.occurrences} pages)` : '';
+  return `[${f.status}] ${f.category} - ${f.url}${pages} - Evidence: ${f.evidence}`;
+}
+
+/** Hash of page content with volatile bits normalized (dynamic element ids,
+ *  nonces/CSRF tokens, timestamps, long hex) — soft-404/SPA shells served
+ *  for /wp-admin/, /phpmyadmin, /cgi-bin, … hash identically. */
+export function contentHash(html) {
+  const normalized = String(html ?? '')
+    .replace(/georedirect\d+/gi, 'georedirect#')
+    .replace(/(nonce|csrf|_token|authenticity_token)(["'=:\s]+)[A-Za-z0-9._-]{8,}/gi, '$1$2#')
+    .replace(/\b[0-9a-f]{32,}\b/gi, '#hex')
+    .replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/g, '#date')
+    .replace(/\d{10,}/g, '#')
+    .replace(/\s+/g, ' ').trim();
+  return createHash('sha256').update(normalized).digest('hex');
 }
 
 function finding(base, f) {
@@ -203,6 +242,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     submitForms = false, maxParams = 12,
     verify = false, browser = null, headless = true, evidenceDir = null, chromiumPath = null,
     headers = {}, blindCollector = null, siteCache = new Set(),
+    contentCache = null, findingSeen = null,
   } = opts;
   let url;
   try { url = new URL(rawUrl); } catch { throw new ToolkitError(`Invalid URL: ${rawUrl}`, 'E_BAD_URL'); }
@@ -214,7 +254,16 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   const mode = passive ? 'passive' : (local || authorized || training) ? 'lab' : 'passive';
   const base = { url: rawUrl };
   const findings = [];
-  const add = (f) => { const full = finding(base, f); findings.push(full); emit.onFinding?.(full); return full; };
+  // Live output dedupe: same finding (normalized evidence) prints once per
+  // scan run, not once per crawled page. Final report counts occurrences.
+  const seenLive = findingSeen ?? new Set();
+  const add = (f) => {
+    const full = finding(base, f);
+    findings.push(full);
+    const key = findingDedupeKey(full);
+    if (!seenLive.has(key)) { seenLive.add(key); emit.onFinding?.(full); }
+    return full;
+  };
   const progress = (stage, percent, message) => emit.onProgress?.({ stage, percent, message, url: rawUrl });
 
   progress('fetch', 5, mode === 'passive'
@@ -229,6 +278,40 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   }
   const html = page.text;
   const headerText = Object.entries(page.headers).map(([k, v]) => `${k}: ${v}`).join('\n');
+
+  // Identical-content pages (soft-404 / SPA shell served for every path):
+  // deep checks (marker/stored/API/Chromium) already ran on this exact body
+  // for this origin — record and skip instead of re-running the full stack.
+  const isHtmlPage = /text\/html/i.test(page.headers['content-type'] ?? '')
+    || /^\s*(<!doctype|<html)/i.test(html);
+  if (contentCache && isHtmlPage && html.length > 0) {
+    const hash = contentHash(html);
+    const cacheKey = `${url.origin}|${page.status}|${hash}`;
+    const firstUrl = contentCache.get(cacheKey);
+    if (firstUrl && firstUrl !== rawUrl) {
+      progress('duplicate-content', 100,
+        `done ${rawUrl}: duplicate page content of ${firstUrl}, deep scan skipped`);
+      add({
+        status: 'INFO', category: 'DUPLICATE CONTENT', severity: 'info', cwe: 'CWE-200',
+        title: 'Duplicate page content (deep scan skipped)',
+        evidence: `normalized body hash ${hash.slice(0, 16)} identical to ${firstUrl}; marker/stored/API/Chromium checks already ran on that body`,
+        reproducibleSteps: ['Fetch both URLs and compare normalized response bodies.'],
+        remediation: 'No action; identical shell/template pages are scanned once per origin.',
+      });
+      const deduped = dedupeFindings(findings);
+      return {
+        url: rawUrl, mode, local, authorized: Boolean(authorized),
+        inventory: { status: page.status, finalUrl: page.finalUrl, durationMs: page.durationMs,
+          duplicateOf: firstUrl, contentHash: hash },
+        links: [], mined: { endpoints: [], params: [], websockets: [] }, engines: [],
+        findings: deduped,
+        summary: { VULN: 0, POTENTIAL: 0, INFO: deduped.length, total: deduped.length },
+        verification: null,
+        scope: 'Duplicate normalized page content for this origin; deep scan skipped (already scanned).',
+      };
+    }
+    contentCache.set(cacheKey, rawUrl);
+  }
 
   progress('inventory', 20, `testing ${rawUrl} params=[${[...url.searchParams.keys()].join(',') || '-'}]`);
   const urlInfo = analyzeUrl(rawUrl);
@@ -293,7 +376,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
   const reachability = sinkReachability(html);
   for (const hint of dom.flowHints) {
     const reach = reachability.find((r) => hint.code.includes(r.code.slice(0, 40)));
-    if (reach && (reach.reachability === 'unreachable' || reach.reachability === 'sanitized' || reach.reachability === 'constant-only')) continue;
+    if (reach && (reach.reachability === 'unreachable' || reach.reachability === 'sanitized' || reach.reachability === 'constant-only' || reach.reachability === 'trusted-loader')) continue;
     add({
       status: 'POTENTIAL', category: 'DOM XSS', severity: severityFor('DOM XSS', 'POTENTIAL'),
       title: `DOM source-to-sink flow hint (${hint.type})`,
@@ -1173,7 +1256,15 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
     const addr = await collector.listen(0);
     collector.origin = `http://127.0.0.1:${addr.port}`;
   }
-  const scanOpts = { ...opts, siteCache: new Set(), blindCollector: collector ? { origin: collector.origin, hits: collector.hits } : null };
+  const findingSeen = new Set();
+  const scanOpts = {
+    ...opts, siteCache: new Set(), contentCache: new Map(), findingSeen,
+    blindCollector: collector ? { origin: collector.origin, hits: collector.hits } : null,
+  };
+  const emitOnce = (f) => {
+    const key = findingDedupeKey(f);
+    if (!findingSeen.has(key)) { findingSeen.add(key); emit.onFinding?.(f); }
+  };
   // Subdomain discovery (passive CT + Wayback). Authorized: subdomains are
   // crawled + auto-tested in the same command. Public passive: listed only.
   const reconFindings = [];
@@ -1274,12 +1365,12 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
         remediation: 'Encode/sanitize stored rich text at render time on every surface.',
       };
       results[0].findings.push(blindFinding);
-      emit.onFinding?.(blindFinding);
+      emitOnce(blindFinding);
     }
   } finally {
     if (collector) await collector.close().catch(() => {});
   }
-  for (const f of reconFindings) emit.onFinding?.(f);
+  for (const f of reconFindings) emitOnce(f);
   const findings = dedupeFindings([...reconFindings, ...results.flatMap((r) => r.findings)]);
   return {
     tool: 'xss.js Web Injection Research Toolkit', generatedAt: new Date().toISOString(),

@@ -13,6 +13,8 @@
  *  - Every CONFIRMED needs a named proofType with reproducible evidence.
  */
 
+import { isConstantSink, isTrustedLoaderSink } from './dom.js';
+
 export const SEVERITY_ORDER = ['info', 'low', 'medium', 'high', 'critical'];
 
 export function downgradeSeverity(severity, steps = 1) {
@@ -163,6 +165,7 @@ const SINK_PATTERNS = [
   { name: 'eval', pattern: /\beval\s*\(/ },
   { name: 'Function', pattern: /\bFunction\s*\(/ },
   { name: 'jQuery.html', pattern: /\.html\s*\(/ },
+  { name: 'element.src/href', pattern: /\.(?:src|href)\s*=/ },
 ];
 const SANITIZER_PATTERN = /DOMPurify\.sanitize|sanitizeHtml|escapeHtml|escapeHTML|he\.encode|_\.escape|textContent/;
 
@@ -201,9 +204,14 @@ export function sinkReachability(code) {
       }
       const sanitized = SANITIZER_PATTERN.test(line);
       const deadCode = /^\s*(?:if\s*\(\s*false|return\s*;)/.test(lines[i - 1] ?? '') || /\/\*\s*disabled/.test(line);
-      const constantOnly = /\beval\s*\(\s*(['"`])[^'"`]*\1\s*\)/.test(line);
+      // Constant-argument sinks (insertAdjacentHTML('afterbegin','<style…>'),
+      // innerHTML = '<b>static</b>') and known analytics loaders
+      // (GTM src = constant https host + id vars) carry no user input.
+      const constantOnly = isConstantSink(line, sink.name);
+      const trustedLoader = isTrustedLoaderSink(line);
       let reachability;
       if (inStringOnly || deadCode) reachability = 'unreachable';
+      else if (trustedLoader) reachability = 'trusted-loader';
       else if (constantOnly) reachability = 'constant-only';
       else if (sanitized) reachability = 'sanitized';
       else if (sources.length) reachability = 'reachable';
@@ -217,6 +225,7 @@ export function sinkReachability(code) {
           sanitized: 'Sanitizer/encoder on sink line; verify sanitizer config instead of claiming XSS.',
           unreachable: 'Sink in comment/string/dead code; not a finding.',
           'constant-only': 'Sink called with constant only; no input reaches it on this line.',
+          'trusted-loader': 'Known analytics/tag loader: constant https host + id variables only; not a DOM XSS sink flow.',
         }[reachability],
       });
     }

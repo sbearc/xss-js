@@ -25,6 +25,7 @@ import { createPalette, severityColor } from './src/colors.js';
 import { ToolkitError, requireValue } from './src/errors.js';
 import { INJECTION_MODULES, getInjectionModule, analyzeInjections, validateAllLabs, fingerprintEngines, inertEngineProbes } from './src/injection/index.js';
 import { scanUrls, formatFindingLine, isLocalTarget } from './src/scanner.js';
+import { createProgressReporter } from './src/progress.js';
 import { diffReports, formatDiff } from './src/diff.js';
 import { toSarif } from './src/sarif.js';
 import { checkForUpdate, selfUpdate } from './src/update.js';
@@ -215,14 +216,9 @@ async function runAutoscan(opts, c) {
     authHeaders[opts.header.slice(0, idx).trim().toLowerCase()] = opts.header.slice(idx + 1).trim();
   }
   if (Object.keys(authHeaders).length) console.error(c.gray(`auth session: ${Object.keys(authHeaders).join(', ')} (values redacted)`));
-  let spinMsg = 'scanning…';
-  const frames = ['⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏'];
-  let spinIdx = 0;
-  let spinDone = false;
-  const spinner = progressStream.isTTY && textMode ? setInterval(() => {
-    if (spinDone) return;
-    progressStream.write('\r' + `${frames[spinIdx++ % frames.length]} ${spinMsg}`.slice(0, 160).padEnd(160));
-  }, 80) : null;
+  // Overall-monotonic progress; spinner line cleared before findings/done.
+  const progress = createProgressReporter({ stream: progressStream, isTTY: Boolean(progressStream.isTTY && textMode) });
+  progress.start();
   const result = await scanUrls(urls, {
     timeout, concurrency,
     authorized: !opts.passive, passive: Boolean(opts.passive),
@@ -242,16 +238,21 @@ async function runAutoscan(opts, c) {
     evidenceDir: opts['evidence-dir'] ?? 'reports/evidence',
   }, {
     onProgress: ({ percent, message }) => {
-      spinMsg = `${percent}% ${message}`;
-      spinDone = percent === 100;
-      if (percent === 100) progressStream.write('\r' + `✔ ${message}`.slice(0, 160).padEnd(160) + '\n');
-      else if (!progressStream.isTTY && (percent === 20 || opts.verbose)) progressStream.write(`⠹ ${message}`.slice(0, 180) + '\n');
+      if (percent === 100) {
+        // Per-target done is a permanent line, not overall 100%.
+        if (progressStream.isTTY && textMode) progress.printLine(`✔ ${message}`.slice(0, progress.width));
+        else if (opts.verbose) progressStream.write(`✔ ${message}`.slice(0, 180) + '\n');
+        progress.update(null, 'scanning…'); // keep high-water percent
+      } else {
+        progress.update(percent, message);
+        if (!progressStream.isTTY && (percent === 20 || opts.verbose)) progressStream.write(`⠹ ${message}`.slice(0, 180) + '\n');
+      }
     },
     onFinding: (f) => {
       if (f.status === 'INFO' && !opts.verbose) return;
       if (!textMode) return;
       const color = f.status === 'VULN' ? c.red : f.status === 'POTENTIAL' ? c.yellow : c.gray;
-      if (process.stdout.isTTY) process.stdout.write('\r' + ' '.repeat(104) + '\r');
+      progress.print(() => {
       if (f.status === 'VULN') {
         console.log(c.red(`[${String(f.severity).toUpperCase()}] ${f.category}`));
         console.log(c.green(`  [+] Payload    : ${f.evidence}`));
@@ -264,10 +265,11 @@ async function runAutoscan(opts, c) {
         console.log(c.gray(`       repro: ${f.reproducibleSteps[0]}`));
         console.log(c.blue(`       fix: ${f.remediation}`));
       }
+      });
     },
   });
 
-  if (spinner) { clearInterval(spinner); progressStream.write('\r' + ' '.repeat(160) + '\r'); }
+  progress.finish();
   for (const e of result.summary.errors) console.error(c.red(`[ERROR] ${e.url} - ${e.error}`));
   const s = result.summary;
   const summaryLine = `Summary: targets=${s.targets} total=${s.total} VULN=${s.VULN} POTENTIAL=${s.POTENTIAL} INFO=${s.INFO} errors=${s.errors.length}`;

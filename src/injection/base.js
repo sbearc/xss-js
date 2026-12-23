@@ -32,6 +32,7 @@ import { describeEncoding } from '../encoding.js';
 import { analyzeUrl, analyzeHeaders } from '../inputs.js';
 import { generateMarker } from '../marker.js';
 import { stripComments, downgradeSeverity } from '../evidence.js';
+import { isConstantSink, isTrustedLoaderSink } from '../dom.js';
 
 // Generic sanitizer/encoder signals: sink on same line => informational, not potential.
 const GENERIC_SANITIZER = /DOMPurify\.sanitize|sanitizeHtml|escapeHtml|escapeHTML|he\.encode|_\.escape|CSS\.escape|encodeURIComponent|rehype-sanitize|\besc\(/;
@@ -121,7 +122,8 @@ export function defineModule(config) {
       const missingRequiredContext = config.sinkRequires && !config.sinkRequires.test(text);
       const sanitizedLine = GENERIC_SANITIZER.test(sink.code)
         || sanitizers.some((s) => s.line === sink.line);
-      const constantOnly = CONSTANT_SINK.test(sink.code);
+      const constantOnly = CONSTANT_SINK.test(sink.code)
+        || isConstantSink(sink.code) || isTrustedLoaderSink(sink.code);
       if ((sanitizedLine || constantOnly || missingRequiredContext || (!linkedSource && !(markerInText && (sink.lineLength ?? 0) <= 500))) && !labConfirmed) {
         push({
           status: 'informational', severity: 'info',

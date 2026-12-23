@@ -8,6 +8,7 @@ import {
 import { createVulnerableLab } from '../examples/vulnerable-lab.js';
 import { verifyWithBrowser } from '../src/browser-verify.js';
 import { scanTarget } from '../src/scanner.js';
+import { scanDom } from '../src/dom.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const run = promisify(execFile);
@@ -213,4 +214,31 @@ test('json injection: plain path segments are not operator-shaped', async () => 
   const r = analyzeInjections({ text: '<html></html>', url: 'https://xss-game.appspot.com/level1/frame' });
   const json = r.findings.filter((f) => f.category === 'JSON INJECTION' && f.status === 'potential');
   assert.equal(json.length, 0, JSON.stringify(json));
+});
+
+test('FP regression: paydo georedirect constant insertAdjacentHTML + GTM loader', () => {
+  const code = [
+    "var o = 'head';",
+    "var q = new URLSearchParams(location.search).get('q');",
+    "var i = 'GTM-XXXX'; var dl = 'dataLayer';",
+    `g.getElementsByTagName(o)[0].insertAdjacentHTML('afterbegin','<style id="georedirect1761222460213style">body{opacity:0.0 !important;}</style>');`,
+    `g.getElementsByTagName(o)[0].insertAdjacentHTML('afterbegin','<style id="georedirect1779356674487style">body{opacity:0.0 !important;}</style>');`,
+    "j.src = 'https://www.googletagmanager.com/gtm.js?id=' + i + dl;",
+    "j2.src = 'https://www.googletagmanager.com/gtag/js?id=' + i;",
+  ].join('\n');
+  // No source->sink flow hint: constant args + trusted loader only.
+  assert.equal(scanDom(code).flowHints.length, 0, JSON.stringify(scanDom(code).flowHints));
+  assert.equal(potentials(`<script>${code}</script>`).length, 0);
+  const reach = sinkReachability(code);
+  assert.ok(reach.filter((r) => r.sink === 'insertAdjacentHTML')
+    .every((r) => r.reachability === 'constant-only'), JSON.stringify(reach));
+  assert.ok(reach.filter((r) => r.sink === 'element.src/href')
+    .every((r) => r.reachability === 'trusted-loader'), JSON.stringify(reach));
+  // True positives survive: user source into the same sinks stays a hint.
+  const tp = scanDom("var q = new URLSearchParams(location.search).get('q');\nel.insertAdjacentHTML('beforeend', q);\nel.innerHTML = location.hash;");
+  assert.ok(tp.flowHints.some((h) => h.sink === 'insertAdjacentHTML'));
+  assert.ok(tp.flowHints.some((h) => h.sink === 'innerHTML assignment'));
+  // Trusted host with a real source in the tail is not a trusted loader.
+  const evilTail = sinkReachability("j.src = 'https://www.googletagmanager.com/gtm.js?id=' + location.hash;");
+  assert.ok(!evilTail.some((r) => r.reachability === 'trusted-loader'));
 });
