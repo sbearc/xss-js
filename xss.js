@@ -30,6 +30,7 @@ import { diffReports, formatDiff } from './src/diff.js';
 import { toSarif } from './src/sarif.js';
 import { checkForUpdate, selfUpdate } from './src/update.js';
 import { captureProgramTargets } from './src/scope.js';
+import { defaultConcurrency } from './src/cpu.js';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -58,6 +59,9 @@ verification + evidence + JSON/HTML reports):
                                       Active by default; add --passive for
                                       read-only inventory only.
                                       Opt-outs: --no-verify --no-report
+                                      CPU-safe default: concurrency follows
+                                      half CPU cores (2-6, Chromium verify max 2
+                                      at once); --concurrency N overrides.
                                       Subdomains: CT + Wayback discovery, roots
                                       queued first (--max-subdomains N, default
                                       10; --no-subdomains to disable). Installed
@@ -179,7 +183,7 @@ async function dorkTargets(query) {
     try {
       console.error('searching Chromium Bing...');
       const { chromium } = await import('playwright-core');
-      const browser = await chromium.launch({ headless: true });
+      const browser = await chromium.launch({ headless: true, args: ['--disable-gpu', '--disable-extensions', '--mute-audio', '--no-first-run'] });
       const page = await browser.newPage();
       await page.goto(`https://search.brave.com/search?q=${encodeURIComponent(query)}`, { timeout: 15000 });
       urls = await page.$$eval('a', (as) => as.map((a) => a.href).filter((u) => /^https?:/.test(u) && !/bing|microsoft/.test(u)));
@@ -200,7 +204,10 @@ async function dorkTargets(query) {
 }
 async function githubSearchTargets(searchUrl) {
   const q = new URL(searchUrl).searchParams.get('q') ?? '';
-  const pages = await Promise.all(Array.from({ length: 10 }, (_, i) => fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&per_page=100&page=${i + 1}&sort=updated&order=desc`, { headers: { 'user-agent': 'xss.js' } }).then((r) => r.json()).catch(() => ({}))));
+  const pages = [];
+  for (let start = 0; start < 10; start += 2) { // batches of 2: CPU/rate-limit friendly
+    pages.push(...await Promise.all(Array.from({ length: Math.min(2, 10 - start) }, (_, i) => fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&per_page=100&page=${start + i + 1}&sort=updated&order=desc`, { headers: { 'user-agent': 'xss.js' } }).then((r) => r.json()).catch(() => ({})))));
+  }
   const urls = [...new Set(pages.flatMap((d) => (d.items ?? []).map((r) => r.homepage).filter((u) => u && !/github\.com|vercel\.app|lovable\.app|herokuapp\.com|netlify\.app|github\.io|npmjs\.com|pypi\.org|youtube\.com|etsy\.com|hh\.ru/.test(u))))];
   console.error(`scraping github 10 pages -> ${urls.length} web targets`);
   console.error(`github search: ${q} -> ${urls.length} targets`);
@@ -215,7 +222,7 @@ async function runAutoscan(opts, c) {
   if ((opts.dork || String(opts.url).includes('github.com/search')) && !rawUrls) throw new ToolkitError('0 program targets (engines blocked, or no security.txt Contact found). Try another query.', 'E_DORK');
   const urls = rawUrls.split(',').map((u) => { u = u.trim(); return /^\w+:\/\//.test(u) ? u : `https://${u}`; }).filter(Boolean);
   const timeout = Number(opts.timeout ?? 10000);
-  const concurrency = Number(opts.concurrency ?? 50);
+  const concurrency = Number(opts.concurrency ?? defaultConcurrency());
   if (!Number.isFinite(timeout) || timeout < 100) throw new ToolkitError(`Invalid --timeout ${opts.timeout} (ms, >=100)`, 'E_USAGE');
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 50) throw new ToolkitError(`Invalid --concurrency ${opts.concurrency} (1-50)`, 'E_USAGE');
   const format = opts.format ?? (opts.json ? 'json' : 'text');

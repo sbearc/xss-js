@@ -42,6 +42,11 @@ analysis, findings capped at POTENTIAL). Localhost/lab targets run the full
 pipeline. Add `--authorized` only for targets you are explicitly authorized
 to test actively. Opt out with `--no-verify` or `--no-report`.
 
+CPU-safe by default: target concurrency is half your CPU cores (2-6),
+inner parameter pools cap at 2, and Chromium verification runs at most
+2 at once (1 on small runs) — override with `--concurrency N` if you
+want it hotter.
+
 Requires Node ≥ 18. Browser verification uses `playwright-core` (optional
 dependency) with a local Chromium; if Chromium is unavailable the scan falls
 back to static/vm analysis and says so — findings are never silently upgraded.

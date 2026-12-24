@@ -41,6 +41,7 @@ import { generateMarker, inertPolyglot } from './marker.js';
 import { analyzeInjections } from './injection/index.js';
 import { ToolkitError } from './errors.js';
 import { verifyWithBrowser, BrowserVerifier, VALID_TAG_EVENTS, adaptivePairs } from './browser-verify.js';
+import { innerConcurrency, browserConcurrency, createSemaphore } from './cpu.js';
 import { spaCrawl } from './spa-crawl.js';
 import { saveCheckpoint, loadCheckpoint, applyReverification } from './state.js';
 import { diffReports } from './diff.js';
@@ -380,7 +381,7 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
     submitForms = false, maxParams = 12,
     verify = false, browser = null, headless = true, evidenceDir = null, chromiumPath = null,
     headers = {}, blindCollector = null, siteCache = new Set(),
-    contentCache = null, findingSeen = null,
+    contentCache = null, findingSeen = null, browserLimiter = null,
   } = opts;
   let url;
   try { url = new URL(rawUrl); } catch { throw new ToolkitError(`Invalid URL: ${rawUrl}`, 'E_BAD_URL'); }
@@ -1481,10 +1482,11 @@ export async function scanTarget(rawUrl, opts = {}, emit = {}) {
       const domEngineKey = `domengine:${url.origin}${normalizePathname(url.pathname).replace(/\d+/g, '{n}')}`;
       const runDomEngine = !siteCache.has(domEngineKey);
       if (runDomEngine) siteCache.add(domEngineKey);
-      verification = await Promise.race([verifyWithBrowser(rawUrl,
+      const runVerify = () => Promise.race([verifyWithBrowser(rawUrl,
         { getParams: planParams, forms: planForms, submitForms, html, jsSource: jsSources.join('\n'), domEngine: runDomEngine, csp: cspValue, headers, collectorOrigin: blindCollector?.origin ?? null, websockets: allMined.websockets, pathFixtures: runPathFixtures, adaptivePairs: adaptive, maxLength },
         { headless, timeout, evidenceDir, executablePath: chromiumPath }),
         new Promise((r) => { verifyTimer = setTimeout(() => r({ available: false, reason: 'browser verify timeout 90s per target', records: [] }), 90000); })]);
+      verification = browserLimiter ? await browserLimiter.run(runVerify) : await runVerify();
       clearTimeout(verifyTimer);
       if (!verification.available) {
         add({
@@ -1676,7 +1678,12 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
   }
   const findingSeen = new Set();
   const scanOpts = {
-    ...opts, siteCache: new Set(), contentCache: new Map(), findingSeen,
+    ...opts,
+    // CPU-safe: inner pools (params) and Chromium verifies do not
+    // multiply the outer target concurrency.
+    concurrency: opts.innerConcurrency ?? innerConcurrency(opts.concurrency ?? 3),
+    browserLimiter: opts.browserLimiter ?? createSemaphore(opts.browserConcurrency ?? browserConcurrency(opts.concurrency ?? 3)),
+    siteCache: new Set(), contentCache: new Map(), findingSeen,
     blindCollector: collector ? { origin: collector.origin, hits: collector.hits } : null,
   };
   const emitOnce = (f) => {
@@ -1919,7 +1926,7 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
     const genericSelected = generic.filter((p) => selected.has(p));
     routeProbeBudget -= genericSelected.length;
     for (const path of genericSelected) routeProbed.add(`${origin}${path}`);
-    await pool(genericSelected, opts.concurrency ?? 3, async (path) => {
+    await pool(genericSelected, scanOpts.concurrency, async (path) => {
       const candidate = await fetchPath(path);
       if (candidate && routeProbeVerdict({ baseline, candidate }).valid) accept(path);
     });
@@ -1928,7 +1935,7 @@ export async function scanUrls(urls, opts = {}, emit = {}) {
     const familyGroups = [...families.entries()]
       .map(([key, g]) => ({ key, ...g, items: g.items.filter((x) => selected.has(x.path)) }))
       .filter((g) => g.items.length);
-    await pool(familyGroups, opts.concurrency ?? 3, async ({ key, fam, items }) => {
+    await pool(familyGroups, scanOpts.concurrency, async ({ key, fam, items }) => {
       let state = siblingState.get(key);
       if (!state) {
         state = { valid: new Set(), failed: new Set(), stopped: false, ref: null, consecutiveFailures: 0 };

@@ -23,3 +23,4 @@ export { spaCrawl, isDestructiveControl, requestSurface } from './spa-crawl.js';
 export { saveCheckpoint, loadCheckpoint, applyReverification } from './state.js';
 export { diffReports, formatDiff } from './diff.js';
 export { domSurface, inferPostMessageSchema, postMessageVariants, clobberCandidatesDeep, detectMergeGadgets, pollutionVectors, detectSanitizerFramework, mxssFixtures, classifyOriginValidation } from './dom-engine.js';
+export { defaultConcurrency, innerConcurrency, browserConcurrency, createSemaphore } from './cpu.js';

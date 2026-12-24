@@ -63,7 +63,7 @@ async function fetchSecurityTxt(origin, fetchImpl, timeoutMs) {
 export async function captureProgramTargets(urls, {
   fetchImpl = fetch,
   log = (line) => console.error(line),
-  concurrency = 20,
+  concurrency = 6,
   timeoutMs = 5000,
 } = {}) {
   const byOrigin = new Map();

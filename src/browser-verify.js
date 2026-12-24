@@ -395,7 +395,7 @@ export class BrowserVerifier {
       this.browser = await chromium.launch({
         headless: this.headless,
         executablePath: this.executablePath,
-        args: ['--no-sandbox', '--disable-dev-shm-usage'],
+        args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-extensions', '--disable-background-networking', '--disable-sync', '--mute-audio', '--no-first-run'],
       });
       this.version = this.browser.version();
       return { available: true, version: this.version, executablePath: this.executablePath ?? '(playwright bundled)' };
